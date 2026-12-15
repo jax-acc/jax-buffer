@@ -1,0 +1,24 @@
+.build/
+.swiftpm/
+build/
+.DS_Store
+__pycache__/
+*.pyc
+*.log
+*.dmg
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+Packages/PetCore/.build/
+Packages/PetCore/.swiftpm/
+
+# Keep source footage, processing intermediates and review exports outside the app.
+/Sources/JaxBufferApp/Resources/**/*.[mM][pP]4
+/Sources/JaxBufferApp/Resources/**/*.[mM][oO][vV]
+/Sources/JaxBufferApp/Resources/**/*.mkv
+/Sources/JaxBufferApp/Resources/**/*.webm
+/Sources/JaxBufferApp/Resources/**/*.npy
+/Sources/JaxBufferApp/Resources/**/compile_receipt.json

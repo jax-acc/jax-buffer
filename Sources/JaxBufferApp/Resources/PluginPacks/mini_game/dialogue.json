@@ -1,0 +1,142 @@
+{
+  "game.crying_naiwa.start": [
+    {
+      "text": "哪只偷偷哭了？帮我把它找出来吧",
+      "weight": 1
+    },
+    {
+      "text": "大家挤得好近……有一只把眼泪藏起来了",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.hint_quadrant": [
+    {
+      "text": "嘘……轻轻的哭声，好像从{direction}传来的",
+      "weight": 1
+    },
+    {
+      "text": "仔细听，{direction}有小水滴的声音……",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.found_fast": [
+    {
+      "text": "哇，一眼就被你接住啦！",
+      "weight": 1
+    },
+    {
+      "text": "它还没来得及低头，你就找到它了",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.found_normal": [
+    {
+      "text": "找到啦！它憋了好久，现在终于松口气了",
+      "weight": 1
+    },
+    {
+      "text": "抱抱它吧。等它擦干眼泪，我们再玩",
+      "weight": 1
+    },
+    {
+      "text": "它悄悄往你这边挪了一点，应该是放心啦",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.found_streak": [
+    {
+      "text": "已经连着找到 {streak} 只啦，它们都认得你的脚步声了",
+      "weight": 1
+    },
+    {
+      "text": "连续 {streak} 次都被你找到，下次它们敢哭大声一点了",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.decoy_hit": [
+    {
+      "text": "它被发现了，正努力装作什么都没发生",
+      "weight": 1
+    },
+    {
+      "text": "它刚想装镇定，还是被你戳得抖了一下",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_offer_first": [
+    {
+      "text": "这个人好菜呀…找半天了，要不要我帮你找找下？",
+      "weight": 2
+    },
+    {
+      "text": "噗…这个人好菜呀，盯这么久还没找到，要不要我帮你找找下？",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_offer_spotlight": [
+    {
+      "text": "给过方位还找不到呀…好菜哦，要不要我直接给你圈出来？",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_offer_narrow": [
+    {
+      "text": "给过机会还找不到呀…好菜哦，要不要我帮你把范围缩小一圈？",
+      "weight": 2
+    },
+    {
+      "text": "盯这么久眼睛不花吗？要不要我帮你划个小圈子出来？",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_offer_second": [
+    {
+      "text": "好吧不笑你了…它藏得确实有点刁钻，要不要我直接给你圈出来？",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_offer_recurring": [
+    {
+      "text": "我蹲边上腿都快麻啦…真的不要我再指一下下吗？",
+      "weight": 1
+    },
+    {
+      "text": "咳咳，流泪奶蛙眼泪都要流干啦，要不让我再提示一次？",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_accept_quadrant": [
+    {
+      "text": "勉为其难帮帮你吧～往{direction}那边仔细瞅瞅",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_accept_narrow": [
+    {
+      "text": "喏，就躲在那个暖黄小圈附近啦，放大镜扫一下准能找到！",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.hint_narrow": [
+    {
+      "text": "声音更近啦…就在那一片小圈圈里！",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_accept_spotlight": [
+    {
+      "text": "喏，就在那个光圈里啦，下次可不许这么菜咯～",
+      "weight": 1
+    }
+  ],
+  "game.crying_naiwa.tease_decline": [
+    {
+      "text": "哼，嘴还挺硬的嘛，那我蹲旁边继续看热闹～",
+      "weight": 1
+    },
+    {
+      "text": "好嘛好嘛你最厉害，我就不说话啦，继续看你找～",
+      "weight": 1
+    }
+  ]
+}

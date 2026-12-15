@@ -1,0 +1,236 @@
+{
+  "buffer.ingest.desktop": [
+    {
+      "text": "接住啦，先帮你码在工作台最上面…",
+      "weight": 1
+    },
+    {
+      "text": "这张我先帮你含着，要用随时拖走",
+      "weight": 1
+    },
+    {
+      "text": "收好啦，稳稳放进充能工作台",
+      "weight": 1
+    }
+  ],
+  "buffer.ingest.clipboard": [
+    {
+      "text": "剪贴板里的东西帮你收进工作台啦",
+      "weight": 1
+    },
+    {
+      "text": "顺手存好了，待会儿直接拖出去就行",
+      "weight": 1
+    }
+  ],
+  "buffer.swallow": [
+    {
+      "text": "啊呜，收进肚皮啦，反悔随时摇我吐出来…",
+      "weight": 1
+    },
+    {
+      "text": "吞进肚皮咯，工作台瞬间清爽了",
+      "weight": 1
+    },
+    {
+      "text": "肚皮又充了一点电…",
+      "weight": 1
+    }
+  ],
+  "buffer.deliver": [
+    {
+      "text": "嗖地送过去了，稳稳落地",
+      "weight": 1
+    },
+    {
+      "text": "投递完成，剩下交给你啦",
+      "weight": 1
+    },
+    {
+      "text": "稳稳送达，要再发一次随时拖",
+      "weight": 1
+    }
+  ],
+  "buffer.deliver.mixed_clipboard_hint": [
+    {
+      "text": "附件送到啦，正文已放进剪贴板按 ⌘V 就好；开启辅助功能后就能一次连文带图",
+      "weight": 1
+    },
+    {
+      "text": "附件已落地，正文先帮你放在剪贴板里了，按 ⌘V 就能贴上",
+      "weight": 1
+    }
+  ],
+  "buffer.spit": [
+    {
+      "text": "咳…把最近那张吐回工作台顶上啦",
+      "weight": 1
+    },
+    {
+      "text": "给你吐回来了，别再弄丢咯",
+      "weight": 1
+    }
+  ],
+  "buffer.belly_cleared": [
+    {
+      "text": "肚皮清空啦，轻飘飘的真舒服",
+      "weight": 1
+    }
+  ],
+  "buffer.poke.swallow": [
+    {
+      "text": "别戳肚皮，刚吞进去还没消化呢…",
+      "weight": 1
+    }
+  ],
+  "buffer.poke.deliver": [
+    {
+      "text": "东西刚送出去，别拍我啦…",
+      "weight": 1
+    }
+  ],
+  "buffer.hover.external": [
+    {
+      "text": "快丢我嘴里！张大嘴等着接住啦…",
+      "weight": 2
+    },
+    {
+      "text": "给、给我的吗？丢过来吧我稳稳接着！",
+      "weight": 1
+    }
+  ],
+  "buffer.hover.card": [
+    {
+      "text": "快丢我嘴里！张大嘴等着吞进肚皮啦～",
+      "weight": 2
+    },
+    {
+      "text": "松手就给你藏进肚皮最深处～",
+      "weight": 1
+    }
+  ],
+  "buffer.approach.tsundere": [
+    {
+      "text": "爱给我吃不给，随便！",
+      "weight": 2
+    },
+    {
+      "text": "哼，我才没在等你喂呢…要丢就快点！",
+      "weight": 2
+    },
+    {
+      "text": "一本正经站好中…才不是嘴馋你的能量卡",
+      "weight": 1
+    }
+  ],
+  "buffer.compose": [
+    {
+      "text": "记下啦，先帮你守在工作台最上面",
+      "weight": 1
+    },
+    {
+      "text": "收妥咯，要发给谁直接拖走就行",
+      "weight": 1
+    }
+  ],
+  "buffer.aftertaste.cozy": [
+    {
+      "text": "嗝…藏好了，谁也摸不走",
+      "weight": 1
+    },
+    {
+      "text": "嗯，肚皮暖乎乎的，挺踏实",
+      "weight": 1
+    },
+    {
+      "text": "消化妥当，想拿出来随时晃我",
+      "weight": 1
+    }
+  ],
+  "buffer.aftertaste.snug": [
+    {
+      "text": "嗝…肚皮快塞成小仓库了，还塞得下吧大概",
+      "weight": 1
+    },
+    {
+      "text": "唔…圆滚滚的，走路都要扶着肚皮了",
+      "weight": 1
+    }
+  ],
+  "buffer.aftertaste.stuffed": [
+    {
+      "text": "呜…再塞要晃出来啦，不用的记得清空肚皮呀",
+      "weight": 1
+    },
+    {
+      "text": "肚皮撑得圆溜溜的，稍微晃一下就要吐咯…",
+      "weight": 1
+    }
+  ],
+  "buffer.poke.after_swallow": [
+    {
+      "text": "别戳别戳，刚吞下去还在肚皮里滚呢！",
+      "weight": 1
+    },
+    {
+      "text": "唔…刚吃进去别按肚皮，会吐出来的",
+      "weight": 1
+    }
+  ],
+  "buffer.shake.warning": [
+    {
+      "text": "喂喂喂刚吃下去别晃啊，肚皮里都在晃荡了！",
+      "weight": 2
+    },
+    {
+      "text": "唔——再晃一下刚吞的真的要噗出来咯！",
+      "weight": 1
+    }
+  ],
+  "buffer.shake.spit_1": [
+    {
+      "text": "噗——！刚吃下去那张吐回面板啦，别再摇了晕晕的…",
+      "weight": 2
+    },
+    {
+      "text": "咳咳！给你吐出来一张了，轻点晃呀！",
+      "weight": 1
+    }
+  ],
+  "buffer.shake.spit_2": [
+    {
+      "text": "唔哇又吐出一张！脑花都要晃匀啦停停停！",
+      "weight": 2
+    },
+    {
+      "text": "噗噜！第二张也给你吐回去了，饶了我吧…",
+      "weight": 1
+    }
+  ],
+  "buffer.shake.spit_many": [
+    {
+      "text": "哇啊啊别再摇啦！一直晃一直吐要晕过去咯！",
+      "weight": 2
+    },
+    {
+      "text": "噗噗噗！全、全都要吐光啦，天旋地转的…",
+      "weight": 1
+    }
+  ],
+  "buffer.shake.empty_fresh": [
+    {
+      "text": "空啦空啦！刚吃的全吐干净啦，只剩一口空气咯…",
+      "weight": 2
+    },
+    {
+      "text": "噗（空气）…真的一张都没剩了，放我下来晕一会儿嘛",
+      "weight": 1
+    }
+  ],
+  "buffer.shake.digested_old": [
+    {
+      "text": "超过一分钟早就消化藏深啦，去肚皮列表点「吐回」吧～",
+      "weight": 1
+    }
+  ]
+}

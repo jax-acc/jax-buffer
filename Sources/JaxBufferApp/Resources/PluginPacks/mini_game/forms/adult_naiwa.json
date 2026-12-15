@@ -1,0 +1,13 @@
+{
+  "formId": "adult_naiwa",
+  "displayName": "",
+  "capabilities": [],
+  "defaultIntentId": "",
+  "intents": {},
+  "transitions": [],
+  "fallbackIntents": {
+    "plugin.game.found": "emotion.happy",
+    "plugin.game.streak": "emotion.happy",
+    "plugin.game.hint": "idle.front"
+  }
+}

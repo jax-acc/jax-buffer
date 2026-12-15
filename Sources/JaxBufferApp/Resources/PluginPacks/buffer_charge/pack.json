@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "packId": "plugin.buffer_charge",
+  "displayName": "Buffer 充能插件包",
+  "audioFiles": {
+    "swallow": "audio/clay_buffer_swallow.wav",
+    "deliver": "audio/clay_buffer_deliver.wav",
+    "spit": "audio/clay_buffer_spit.wav"
+  }
+}

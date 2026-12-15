@@ -1,0 +1,16 @@
+{
+  "formId": "adult_naiwa",
+  "displayName": "",
+  "capabilities": [],
+  "defaultIntentId": "",
+  "intents": {},
+  "transitions": [],
+  "fallbackIntents": {
+    "plugin.reminder.water": "emotion.happy",
+    "plugin.reminder.stretch": "emotion.happy",
+    "plugin.reminder.eyes": "emotion.happy",
+    "plugin.reminder.custom": "emotion.happy",
+    "plugin.reminder.milestone": "dance.hip",
+    "plugin.reminder.milestone_grand": "emotion.laugh"
+  }
+}

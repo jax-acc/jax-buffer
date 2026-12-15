@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "packId": "builtin.default_naiwa",
+  "displayName": "Jax Buffer · 成年奶蛙",
+  "forms": {},
+  "themes": {},
+  "dialogue": {},
+  "audioFiles": {
+    "dance.world_abandons_me": "audio/dances/world_abandons_me.m4a",
+    "dance.synchronized_crew": "audio/dances/synchronized_crew.m4a",
+    "dance.social_shuffle": "audio/dances/social_shuffle.m4a",
+    "dance.kpop_sync": "audio/dances/kpop_sync.m4a",
+    "dance.shadow_flow": "audio/dances/shadow_flow.m4a",
+    "dance.mvp": "audio/dances/mvp.m4a",
+    "dance.victory": "audio/dances/victory.m4a",
+    "dance.hip": "audio/dances/dance_hip.m4a",
+    "action.rain_walk": "audio/dances/rain_walk.m4a",
+    "emotion.laugh": "audio/dances/emotion_laugh.m4a"
+  },
+  "defaultPolicy": {
+    "initiativeLevel": "balanced",
+    "autonomousCooldownSeconds": 180,
+    "suppressAutonomousWhileFocused": true,
+    "allowAutonomousAudio": true,
+    "perCategoryEnabled": {}
+  }
+}

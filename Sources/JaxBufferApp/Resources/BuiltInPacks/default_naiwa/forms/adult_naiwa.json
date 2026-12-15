@@ -1,0 +1,1825 @@
+{
+  "formId": "adult_naiwa",
+  "displayName": "成年奶蛙",
+  "capabilities": [
+    "desktop.float",
+    "motion.video25d",
+    "motion.multihop"
+  ],
+  "defaultIntentId": "idle.front",
+  "attachmentSlots": {},
+  "supportedSlots": [],
+  "assetSlotOverrides": {},
+  "poseRigs": {},
+  "livingIdle": {
+    "targetIntentId": "idle.front",
+    "blinkAsset": "clips/living_idle/true_blink.webp",
+    "emotionAssets": {
+      "calm": "clips/living_idle/true_calm.webp",
+      "happy": "clips/living_idle/true_calm.webp",
+      "curious": "clips/living_idle/true_calm.webp",
+      "drowsy": "clips/living_idle/true_calm.webp",
+      "grumpy": "clips/living_idle/true_calm.webp"
+    },
+    "eyelessEmotionAssets": {
+      "calm": "clips/living_idle/true_calm_eyeless.webp",
+      "happy": "clips/living_idle/true_calm_eyeless.webp",
+      "curious": "clips/living_idle/true_calm_eyeless.webp",
+      "drowsy": "clips/living_idle/true_calm_eyeless.webp",
+      "grumpy": "clips/living_idle/true_calm_eyeless.webp"
+    },
+    "sockets": [
+      {
+        "irisCX": 0.44727,
+        "irisCY": 0.16602,
+        "irisRX": 0.01693,
+        "irisRY": 0.01953,
+        "pupilRX": 0.00911,
+        "pupilRY": 0.01172,
+        "travelX": 0.00563,
+        "travelY": 0.00563
+      },
+      {
+        "irisCX": 0.54492,
+        "irisCY": 0.16602,
+        "irisRX": 0.01823,
+        "irisRY": 0.02083,
+        "pupilRX": 0.00977,
+        "pupilRY": 0.01172,
+        "travelX": 0.00609,
+        "travelY": 0.00656
+      }
+    ],
+    "emotionSockets": {},
+    "breathPeriodSeconds": 3.5,
+    "breathAmplitude": 0.017,
+    "breathSquashRatio": 0.55,
+    "maxLeanDegrees": 1.4,
+    "blinkMinIntervalSeconds": 2.8,
+    "blinkMaxIntervalSeconds": 6.2,
+    "blinkHoldSeconds": 0.17,
+    "doubleBlinkChance": 0.28
+  },
+  "intents": {
+    "idle.front": {
+      "intentId": "idle.front",
+      "channels": [
+        "pose"
+      ],
+      "visualAsset": "clips/living_idle/true_calm.webp",
+      "frameAssets": [
+        "clips/living_idle/true_calm.webp"
+      ],
+      "frameRate": 1.0,
+      "facing": "front",
+      "looping": true
+    },
+    "fidget.wink": {
+      "intentId": "fidget.wink",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/idle_smug.webp",
+      "clipFrameCount": 33,
+      "frameRate": 24.0,
+      "facing": "front",
+      "looping": false
+    },
+    "emotion.happy": {
+      "intentId": "emotion.happy",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/wave1_happy.webp",
+      "clipFrameCount": 401,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "emotion.shy": {
+      "intentId": "emotion.shy",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/phase1_shy.webp",
+      "clipFrameCount": 321,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "emotion.laugh": {
+      "intentId": "emotion.laugh",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/phase1_laugh.webp",
+      "clipFrameCount": 321,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "emotion.laugh"
+    },
+    "emotion.curious": {
+      "intentId": "emotion.curious",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/emotion_curious.webp",
+      "clipFrameCount": 40,
+      "frameRate": 16.0,
+      "facing": "front",
+      "looping": true
+    },
+    "emotion.drowsy": {
+      "intentId": "emotion.drowsy",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/wave1_drowsy.webp",
+      "clipFrameCount": 180,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": true
+    },
+    "emotion.grievance": {
+      "intentId": "emotion.grievance",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/phase1_grievance.webp",
+      "clipFrameCount": 343,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": true
+    },
+    "emotion.calm_heal": {
+      "intentId": "emotion.calm_heal",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/emotion_calm_heal.webp",
+      "clipFrameCount": 93,
+      "frameRate": 16.0,
+      "facing": "front",
+      "looping": false
+    },
+    "sit.ledge": {
+      "intentId": "sit.ledge",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/sit_ledge_chin.webp",
+      "clipFrameCount": 588,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": true
+    },
+    "peek.edge": {
+      "intentId": "peek.edge",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/peek_edge_v6.webp",
+      "clipFrameCount": 479,
+      "frameRate": 60.0,
+      "facing": "front",
+      "mirrorWithTravel": true,
+      "looping": true
+    },
+    "sleep.prone": {
+      "intentId": "sleep.prone",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/wave1_sleep_prone.webp",
+      "clipFrameCount": 159,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": true
+    },
+    "sleep.supine": {
+      "intentId": "sleep.supine",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/sleep_supine.webp",
+      "clipFrameCount": 32,
+      "frameRate": 16.0,
+      "facing": "front",
+      "looping": true
+    },
+    "think.front": {
+      "intentId": "think.front",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/think_chin.webp",
+      "clipFrameCount": 32,
+      "frameRate": 16.0,
+      "facing": "front",
+      "looping": true
+    },
+    "walk.normal": {
+      "intentId": "walk.normal",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/walk_normal_34.webp",
+      "clipFrameCount": 230,
+      "frameRate": 60.0,
+      "facing": "right",
+      "looping": true,
+      "mirrorWithTravel": true,
+      "strideWidthRatio": 0.0115
+    },
+    "walk.strut": {
+      "intentId": "walk.strut",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/walk_strut_60.webp",
+      "clipFrameCount": 121,
+      "frameRate": 60.0,
+      "facing": "right",
+      "looping": true,
+      "mirrorWithTravel": true,
+      "strideWidthRatio": 0.018
+    },
+    "run.sprint": {
+      "intentId": "run.sprint",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/run_sprint.webp",
+      "clipFrameCount": 16,
+      "frameRate": 18.0,
+      "facing": "left",
+      "looping": true,
+      "mirrorWithTravel": true,
+      "strideWidthRatio": 0.098
+    },
+    "dance.hip": {
+      "intentId": "dance.hip",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/dance_hip_60.webp",
+      "clipFrameCount": 113,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": true,
+      "audioKey": "dance.hip"
+    },
+    "pickup.flail": {
+      "intentId": "pickup.flail",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pickup_flail_60.webp",
+      "clipFrameCount": 154,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": true
+    },
+    "pickup.fall": {
+      "intentId": "pickup.fall",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pickup_fall_60.webp",
+      "clipFrameCount": 73,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pickup.showcase": {
+      "intentId": "pickup.showcase",
+      "channels": [
+        "pose"
+      ],
+      "clipAssets": [
+        "clips/t_idle_to_pickup_60.webp",
+        "clips/pickup_flail_60.webp",
+        "clips/pickup_fall_60.webp",
+        "clips/t_fall_to_idle_60.webp"
+      ],
+      "clipFrameCount": 522,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "jump.land": {
+      "intentId": "jump.land",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/jump_land_34.webp",
+      "clipFrameCount": 101,
+      "frameRate": 60.0,
+      "facing": "right",
+      "looping": false,
+      "mirrorWithTravel": true
+    },
+    "action.rain_walk": {
+      "intentId": "action.rain_walk",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/rain_walk.webp",
+      "clipFrameCount": 181,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "action.rain_walk"
+    },
+    "crash.dizzy": {
+      "intentId": "crash.dizzy",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/crash_dizzy.webp",
+      "clipFrameCount": 239,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": true
+    },
+    "dance.world_abandons_me": {
+      "intentId": "dance.world_abandons_me",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/performances/world_abandons_me.webp",
+      "clipFrameCount": 1064,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "dance.world_abandons_me"
+    },
+    "dance.synchronized_crew": {
+      "intentId": "dance.synchronized_crew",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/performances/synchronized_crew.webp",
+      "clipFrameCount": 1315,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "dance.synchronized_crew"
+    },
+    "dance.social_shuffle": {
+      "intentId": "dance.social_shuffle",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/performances/social_shuffle.webp",
+      "clipFrameCount": 691,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "dance.social_shuffle"
+    },
+    "dance.kpop_sync": {
+      "intentId": "dance.kpop_sync",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/performances/kpop_sync.webp",
+      "clipFrameCount": 1744,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "dance.kpop_sync"
+    },
+    "dance.shadow_flow": {
+      "intentId": "dance.shadow_flow",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/performances/shadow_flow.webp",
+      "clipFrameCount": 1228,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "dance.shadow_flow"
+    },
+    "dance.mvp": {
+      "intentId": "dance.mvp",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/performances/mvp.webp",
+      "clipFrameCount": 607,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "dance.mvp"
+    },
+    "dance.victory": {
+      "intentId": "dance.victory",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/performances/victory.webp",
+      "clipFrameCount": 844,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false,
+      "audioKey": "dance.victory"
+    },
+    "action.offer_water": {
+      "intentId": "action.offer_water",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/performances/offer_water.webp",
+      "clipVariantPatches": [
+        "clips/performances/offer_water_green.webp",
+        "clips/performances/offer_water_tongue.webp",
+        "clips/performances/offer_water_brown.webp"
+      ],
+      "clipFrameCount": 840,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "eat.chew_sweet": {
+      "intentId": "eat.chew_sweet",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/eat_chew_sweet.webp",
+      "clipFrameCount": 402,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "eat.drink_sip": {
+      "intentId": "eat.drink_sip",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/eat_drink_sip.webp",
+      "clipFrameCount": 382,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "eat.pop_zing": {
+      "intentId": "eat.pop_zing",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/eat_pop_zing.webp",
+      "clipFrameCount": 425,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "eat.spicy_burst": {
+      "intentId": "eat.spicy_burst",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/eat_spicy_burst.webp",
+      "clipFrameCount": 412,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.chin_rest_stand": {
+      "intentId": "pose.chin_rest_stand",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_chin_rest_stand.webp",
+      "clipFrameCount": 258,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.chin_rest_squat": {
+      "intentId": "pose.chin_rest_squat",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_chin_rest_squat.webp",
+      "clipFrameCount": 325,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.chin_rest_prone": {
+      "intentId": "pose.chin_rest_prone",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_chin_rest_prone.webp",
+      "clipFrameCount": 258,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.cheek_rest": {
+      "intentId": "pose.cheek_rest",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_cheek_rest.webp",
+      "clipFrameCount": 268,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.kungfu": {
+      "intentId": "pose.kungfu",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_kungfu.webp",
+      "clipFrameCount": 298,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.battle_stance": {
+      "intentId": "pose.battle_stance",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_battle_stance.webp",
+      "clipFrameCount": 298,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.high_kick": {
+      "intentId": "pose.high_kick",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_high_kick.webp",
+      "clipFrameCount": 293,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.shadow_box": {
+      "intentId": "pose.shadow_box",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_shadow_box.webp",
+      "clipFrameCount": 318,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.green_gloves": {
+      "intentId": "pose.green_gloves",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_green_gloves.webp",
+      "clipFrameCount": 308,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.defiance": {
+      "intentId": "pose.defiance",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_defiance.webp",
+      "clipFrameCount": 283,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.finger_wag": {
+      "intentId": "pose.finger_wag",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_finger_wag.webp",
+      "clipFrameCount": 273,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "pose.arms_crossed": {
+      "intentId": "pose.arms_crossed",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/pose_arms_crossed.webp",
+      "clipFrameCount": 298,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    }
+  },
+  "transitions": [
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "walk.normal",
+      "clipLabel": "起意转身迈步",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "起意转身迈步",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_walk_34.webp",
+          "clipFrameCount": 179,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": true,
+          "strideWidthRatio": 0.0115,
+          "strideRampInStart": 0.12,
+          "strideRampInEnd": 0.28
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "walk.normal",
+      "toIntent": "idle.front",
+      "clipLabel": "眨眼缓停回正",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "眨眼缓停回正",
+          "frames": [],
+          "clipAsset": "clips/t_walk_34_to_idle.webp",
+          "clipFrameCount": 161,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": true,
+          "strideWidthRatio": 0.0115,
+          "strideRampOutStart": 0.35,
+          "strideRampOutEnd": 0.62
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "walk.strut",
+      "clipLabel": "转身起势拽步",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "转身起势拽步",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_strut_60.webp",
+          "clipFrameCount": 179,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": true,
+          "strideWidthRatio": 0.018,
+          "strideRampInStart": 0.2,
+          "strideRampInEnd": 0.38
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "walk.normal",
+      "toIntent": "walk.strut",
+      "clipLabel": "行进换挡切入拽步",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "行进换挡切入拽步",
+          "frames": [],
+          "clipAsset": "clips/t_walk_to_strut_60.webp",
+          "clipFrameCount": 179,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": true,
+          "strideWidthRatio": 0.0148
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "walk.strut",
+      "toIntent": "idle.front",
+      "clipLabel": "拽步急刹转正回待机",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "拽步急刹转正回待机",
+          "frames": [],
+          "clipAsset": "clips/t_strut_to_idle_60.webp",
+          "clipFrameCount": 161,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": true,
+          "strideWidthRatio": 0.018,
+          "strideRampOutStart": 0.3,
+          "strideRampOutEnd": 0.46
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "walk.strut",
+      "toIntent": "run.sprint",
+      "clipLabel": "加速起跑",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "加速起跑",
+          "frames": [],
+          "clipAsset": "clips/t_strut_to_run.webp",
+          "clipFrameCount": 8,
+          "reversed": false,
+          "frameRate": 16.0,
+          "mirrorsTravel": true,
+          "strideWidthRatio": 0.082
+        }
+      ],
+      "frameRate": 16.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "run.sprint",
+      "toIntent": "idle.front",
+      "clipLabel": "减速转正回待机",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "减速转正回待机",
+          "frames": [],
+          "clipAsset": "clips/t_run_to_idle.webp",
+          "clipFrameCount": 25,
+          "reversed": false,
+          "frameRate": 16.0,
+          "mirrorsTravel": true
+        }
+      ],
+      "frameRate": 16.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "think.front",
+      "clipLabel": "抬手托腮",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "抬手托腮",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_think.webp",
+          "clipFrameCount": 37,
+          "reversed": false,
+          "frameRate": 16.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 16.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "think.front",
+      "toIntent": "idle.front",
+      "clipLabel": "放手回待机",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "放手回待机",
+          "frames": [],
+          "clipAsset": "clips/t_think_to_idle.webp",
+          "clipFrameCount": 24,
+          "reversed": false,
+          "frameRate": 16.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 16.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "dance.hip",
+      "clipLabel": "起势抱头进入顶胯舞",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "起势抱头进入顶胯舞",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_dance_60.webp",
+          "clipFrameCount": 179,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "dance.hip",
+      "toIntent": "idle.front",
+      "clipLabel": "顶胯舞收手回正待机",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "顶胯舞收手回正待机",
+          "frames": [],
+          "clipAsset": "clips/t_dance_to_idle_60.webp",
+          "clipFrameCount": 146,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "emotion.curious",
+      "clipLabel": "好奇歪头",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "好奇歪头",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_curious.webp",
+          "clipFrameCount": 37,
+          "reversed": false,
+          "frameRate": 16.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 16.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "emotion.curious",
+      "toIntent": "idle.front",
+      "clipLabel": "收回目光",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "收回目光",
+          "frames": [],
+          "clipAsset": "clips/t_curious_to_idle.webp",
+          "clipFrameCount": 40,
+          "reversed": false,
+          "frameRate": 16.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 16.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "emotion.drowsy",
+      "clipLabel": "垂睑犯困",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "垂睑犯困",
+          "frames": [],
+          "clipAsset": "clips/wave1_t_idle_to_drowsy.webp",
+          "clipFrameCount": 36,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "emotion.drowsy",
+      "toIntent": "idle.front",
+      "clipLabel": "揉醒回神",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "揉醒回神",
+          "frames": [],
+          "clipAsset": "clips/wave1_t_drowsy_to_idle.webp",
+          "clipFrameCount": 41,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "emotion.grievance",
+      "clipLabel": "低头抱肚委屈",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "低头抱肚委屈",
+          "frames": [],
+          "clipAsset": "clips/phase1_t_idle_to_grievance.webp",
+          "clipFrameCount": 131,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "emotion.grievance",
+      "toIntent": "idle.front",
+      "clipLabel": "冷面被哄原谅回正",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "冷面被哄原谅回正",
+          "frames": [],
+          "clipAsset": "clips/phase1_t_grievance_to_idle.webp",
+          "clipFrameCount": 356,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "emotion.happy",
+      "clipLabel": "自然展颜起势",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "自然展颜起势",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_happy.webp",
+          "clipFrameCount": 18,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "emotion.laugh",
+      "clipLabel": "捧腹起势破防",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "捧腹起势破防",
+          "frames": [],
+          "clipAsset": "clips/phase1_t_idle_to_laugh.webp",
+          "clipFrameCount": 129,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "emotion.laugh",
+      "toIntent": "idle.front",
+      "clipLabel": "笑罢叹气回正",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "笑罢叹气回正",
+          "frames": [],
+          "clipAsset": "clips/phase1_t_laugh_to_idle.webp",
+          "clipFrameCount": 167,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "pickup.flail",
+      "clipLabel": "突然拎起悬空",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "突然拎起悬空",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_pickup_60.webp",
+          "clipFrameCount": 163,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "sit.ledge",
+      "toIntent": "pickup.flail",
+      "clipLabel": "从窗沿直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "walk.normal",
+      "toIntent": "pickup.flail",
+      "clipLabel": "漫步中被直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "action.rain_walk",
+      "toIntent": "pickup.flail",
+      "clipLabel": "雨中漫步被拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "jump.land",
+      "toIntent": "idle.front",
+      "clipLabel": "落地回正待机",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.08,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "jump.land",
+      "toIntent": "pickup.flail",
+      "clipLabel": "落地瞬间被拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "emotion.happy",
+      "toIntent": "idle.front",
+      "clipLabel": "开心自然回正待机",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.08,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "emotion.happy",
+      "toIntent": "pickup.flail",
+      "clipLabel": "开心时被直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "emotion.laugh",
+      "toIntent": "pickup.flail",
+      "clipLabel": "大笑时被直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "emotion.grievance",
+      "toIntent": "pickup.flail",
+      "clipLabel": "委屈时被直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "sleep.prone",
+      "toIntent": "pickup.flail",
+      "clipLabel": "打盹时被直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "walk.strut",
+      "toIntent": "pickup.flail",
+      "clipLabel": "拽步巡逻时被直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "dance.hip",
+      "toIntent": "pickup.flail",
+      "clipLabel": "顶胯舞中被直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.11,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pickup.flail",
+      "toIntent": "pickup.fall",
+      "clipLabel": "松手失重下落",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pickup.fall",
+      "toIntent": "idle.front",
+      "clipLabel": "触底缓冲揉肚回正",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "触底缓冲揉肚回正",
+          "frames": [],
+          "clipAsset": "clips/t_fall_to_idle_60.webp",
+          "clipFrameCount": 132,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pickup.fall",
+      "toIntent": "crash.dizzy",
+      "clipLabel": "重摔坐瘫晕头冒星",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "重摔坐瘫晕头冒星",
+          "frames": [],
+          "clipAsset": "clips/t_fall_to_dizzy.webp",
+          "clipFrameCount": 84,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "crash.dizzy",
+      "clipLabel": "体验重摔坐瘫冒星",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "体验重摔坐瘫冒星",
+          "frames": [],
+          "clipAsset": "clips/t_fall_to_dizzy.webp",
+          "clipFrameCount": 84,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "crash.dizzy",
+      "toIntent": "idle.front",
+      "clipLabel": "甩头清醒撑起回正",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "甩头清醒撑起回正",
+          "frames": [],
+          "clipAsset": "clips/t_dizzy_to_idle.webp",
+          "clipFrameCount": 163,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "crash.dizzy",
+      "toIntent": "pickup.flail",
+      "clipLabel": "摔晕时被直接拎起",
+      "viaFrames": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.08,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pickup.flail",
+      "toIntent": "idle.front",
+      "clipLabel": "贴底软落揉肚回正",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "贴底软落揉肚回正",
+          "frames": [],
+          "clipAsset": "clips/t_fall_to_idle_60.webp",
+          "clipFrameCount": 132,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "sit.ledge",
+      "clipLabel": "走近窗沿落座托腮",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "走近窗沿落座托腮",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_sit_chin.webp",
+          "clipFrameCount": 303,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "sit.ledge",
+      "toIntent": "idle.front",
+      "clipLabel": "放下手撑沿起身站稳",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "放下手撑沿起身站稳",
+          "frames": [],
+          "clipAsset": "clips/t_sit_chin_to_idle.webp",
+          "clipFrameCount": 262,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "peek.edge",
+      "clipLabel": "探出窗边暗中观察",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "探出窗边暗中观察",
+          "frames": [],
+          "clipAsset": "clips/t_hidden_to_peek.webp",
+          "clipFrameCount": 182,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": true
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "peek.edge",
+      "toIntent": "idle.front",
+      "clipLabel": "察觉动静淡定缩回",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "察觉动静淡定缩回",
+          "frames": [],
+          "clipAsset": "clips/t_peek_to_hidden.webp",
+          "clipFrameCount": 132,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": true
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "sleep.prone",
+      "clipLabel": "犯困点头顺势坐地打盹",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "犯困点头顺势坐地打盹",
+          "frames": [],
+          "clipAsset": "clips/wave1_t_idle_to_sleep_prone.webp",
+          "clipFrameCount": 316,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "sleep.prone",
+      "toIntent": "idle.front",
+      "clipLabel": "惊醒装没睡淡定起身",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "惊醒装没睡淡定起身",
+          "frames": [],
+          "clipAsset": "clips/wave1_t_sleep_prone_to_idle.webp",
+          "clipFrameCount": 359,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "idle.front",
+      "toIntent": "action.rain_walk",
+      "clipLabel": "热身小跳起跑冲入雨中漫步",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "热身小跳起跑冲入雨中漫步",
+          "frames": [],
+          "clipAsset": "clips/t_idle_to_rain_walk.webp",
+          "clipFrameCount": 178,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "action.rain_walk",
+      "toIntent": "idle.front",
+      "clipLabel": "雨中漫步急刹欢呼回正",
+      "viaFrames": [],
+      "segments": [
+        {
+          "label": "雨中漫步急刹欢呼回正",
+          "frames": [],
+          "clipAsset": "clips/t_rain_walk_to_idle.webp",
+          "clipFrameCount": 159,
+          "reversed": false,
+          "frameRate": 60.0,
+          "mirrorsTravel": false
+        }
+      ],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "eat.chew_sweet",
+      "toIntent": "idle.front",
+      "clipLabel": "吃完收手回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "eat.drink_sip",
+      "toIntent": "idle.front",
+      "clipLabel": "喝完收杯回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "eat.pop_zing",
+      "toIntent": "idle.front",
+      "clipLabel": "炫完跳跳糖回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "eat.spicy_burst",
+      "toIntent": "idle.front",
+      "clipLabel": "缓过辣劲回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.chin_rest_stand",
+      "toIntent": "idle.front",
+      "clipLabel": "放下托腮回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.chin_rest_squat",
+      "toIntent": "idle.front",
+      "clipLabel": "蹲姿起身回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.chin_rest_prone",
+      "toIntent": "idle.front",
+      "clipLabel": "趴桌起身回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.cheek_rest",
+      "toIntent": "idle.front",
+      "clipLabel": "歪头收手回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.kungfu",
+      "toIntent": "idle.front",
+      "clipLabel": "马步收功回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.battle_stance",
+      "toIntent": "idle.front",
+      "clipLabel": "警戒收拳回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.high_kick",
+      "toIntent": "idle.front",
+      "clipLabel": "飞踢落地回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.shadow_box",
+      "toIntent": "idle.front",
+      "clipLabel": "空击收拳回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.green_gloves",
+      "toIntent": "idle.front",
+      "clipLabel": "收起拳套回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.defiance",
+      "toIntent": "idle.front",
+      "clipLabel": "挑衅收手回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.finger_wag",
+      "toIntent": "idle.front",
+      "clipLabel": "收指回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "pose.arms_crossed",
+      "toIntent": "idle.front",
+      "clipLabel": "松臂回正",
+      "viaFrames": [],
+      "segments": [],
+      "frameRate": 60.0,
+      "reversible": false,
+      "blendDuration": 0.06,
+      "curve": "linear",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    },
+    {
+      "fromIntent": "*",
+      "toIntent": "*",
+      "viaFrames": [],
+      "frameRate": 16.0,
+      "blendDuration": 0.1,
+      "curve": "easeInOut",
+      "springImpulse": 0.0,
+      "preserveMomentum": true
+    }
+  ],
+  "fallbackIntents": {
+    "idle.base": "idle.front",
+    "idle.rest": "idle.front",
+    "idle.think": "think.front",
+    "patrol.walk": "walk.strut",
+    "social.wave": "dance.hip",
+    "reaction.shy": "emotion.shy",
+    "reaction.tap": "emotion.happy",
+    "reaction.stare": "emotion.curious",
+    "physical.lifted": "pickup.flail",
+    "physical.dropped": "idle.front",
+    "rest.sleep": "sleep.prone"
+  },
+  "physicsParams": {
+    "authoredFrameBlend": 0.0,
+    "canonicalBaselineY": 0.05729,
+    "canonicalHeightRatio": 0.83333
+  }
+}

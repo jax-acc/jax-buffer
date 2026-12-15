@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "packId": "plugin.mini_game",
+  "displayName": "桌面小游戏插件包",
+  "audioFiles": {
+    "boing": "audio/clay_game_boing.wav",
+    "teardrop": "audio/clay_game_teardrop.wav",
+    "found": "audio/clay_game_found.wav"
+  }
+}

@@ -1,0 +1,178 @@
+{
+  "reminder.preset.water.prompt": [
+    {
+      "text": "坐满半小时啦，去抿一口温水吧",
+      "weight": 1.0
+    }
+  ],
+  "reminder.water.holding": [
+    {
+      "text": "快喝一口吧…这杯子比我还沉…",
+      "weight": 1.0
+    },
+    {
+      "text": "我很淡定，真的，只是脚有点稳不住…",
+      "weight": 1.0
+    },
+    {
+      "text": "水都快晃出来了，先抿一口嘛…",
+      "weight": 1.0
+    },
+    {
+      "text": "再不接过去，我胳膊要酸啦…",
+      "weight": 1.0
+    },
+    {
+      "text": "盯——半小时了，该补水了哦…",
+      "weight": 1.0
+    },
+    {
+      "text": "这杯满的，帮我喝掉一点吧…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.preset.stretch.prompt": [
+    {
+      "text": "专注一阵了，站起来晃晃肩颈吧",
+      "weight": 1.0
+    }
+  ],
+  "reminder.preset.eyes.prompt": [
+    {
+      "text": "盯屏幕有点久了，先看看 20 秒远处吧",
+      "weight": 1.0
+    }
+  ],
+  "reminder.complete.water": [
+    {
+      "text": "嗯…看你乖乖喝水了，那我先闭嘴",
+      "weight": 1.0
+    },
+    {
+      "text": "有在认真喝水，不错，继续保持",
+      "weight": 1.0
+    },
+    {
+      "text": "温水下肚，算你听劝",
+      "weight": 1.0
+    }
+  ],
+  "reminder.complete.stretch": [
+    {
+      "text": "算你听劝，脖子转两圈会舒服很多",
+      "weight": 1.0
+    },
+    {
+      "text": "肩膀松开一点了吧，坐太久真的会僵",
+      "weight": 1.0
+    },
+    {
+      "text": "活动一下也好，免得又变成石头人",
+      "weight": 1.0
+    }
+  ],
+  "reminder.complete.eyes": [
+    {
+      "text": "眼睛松口气啦，继续加油",
+      "weight": 1.0
+    },
+    {
+      "text": "远眺这二十秒，比硬盯屏幕划算多了",
+      "weight": 1.0
+    },
+    {
+      "text": "眼神清亮一点了吧，继续稳稳干活",
+      "weight": 1.0
+    }
+  ],
+  "reminder.complete.custom": [
+    {
+      "text": "好，这件帮你划掉啦",
+      "weight": 1.0
+    },
+    {
+      "text": "办妥一件，心里是不是轻一点了",
+      "weight": 1.0
+    },
+    {
+      "text": "记号划掉了，接下来继续稳着来",
+      "weight": 1.0
+    }
+  ],
+  "reminder.snooze": [
+    {
+      "text": "行吧，5 分钟后我再来盯着你…",
+      "weight": 1.0
+    },
+    {
+      "text": "好，给你多留 5 分钟缓冲…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.dismiss.water": [
+    {
+      "text": "那你先忙，口渴了自己记得喝一口…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.dismiss.stretch": [
+    {
+      "text": "那你先忙，肩膀酸了记得晃两下…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.dismiss.eyes": [
+    {
+      "text": "那你先忙，眼睛累了记得远眺一会儿…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.dismiss.custom": [
+    {
+      "text": "那你先忙，忙完别忘掉就好…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.natural.confirmed": [
+    {
+      "text": "记在小本本上了，{summary}我来提醒你「{title}」…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.natural.disabled": [
+    {
+      "text": "定时提醒模块现在关着呢，去「偏好 → 扩展模块」打开它，我就能帮你记着啦。",
+      "weight": 1.0
+    }
+  ],
+  "reminder.natural.save_failed": [
+    {
+      "text": "这条刚才没存进去。你再说一次，我重新记。",
+      "weight": 1.0
+    }
+  ],
+  "reminder.custom.prompt": [
+    {
+      "text": "到时间啦，{title}",
+      "weight": 1.0
+    }
+  ],
+  "reminder.poke.water": [
+    {
+      "text": "别戳啦，水杯都要晃洒咯…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.poke.stretch": [
+    {
+      "text": "等我把肩膀放下来，再戳…",
+      "weight": 1.0
+    }
+  ],
+  "reminder.poke.eyes": [
+    {
+      "text": "在看远处呢，让眼睛再歇一会儿…",
+      "weight": 1.0
+    }
+  ]
+}

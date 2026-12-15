@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "packId": "plugin.wellness_reminder",
+  "displayName": "定时提醒插件包",
+  "forms": {},
+  "themes": {},
+  "dialogue": {},
+  "audioFiles": {
+    "qbeBead": "audio/clay_qbe_bead.wav",
+    "qbeSelect": "audio/clay_qbe_select.wav"
+  }
+}

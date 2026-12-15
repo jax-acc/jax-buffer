@@ -1,0 +1,37 @@
+{
+  "formId": "adult_naiwa",
+  "displayName": "",
+  "capabilities": [],
+  "defaultIntentId": "",
+  "intents": {
+    "plugin.buffer.swallow": {
+      "intentId": "plugin.buffer.swallow",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/buffer_swallow.webp",
+      "clipFrameCount": 320,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    },
+    "plugin.buffer.spit": {
+      "intentId": "plugin.buffer.spit",
+      "channels": [
+        "pose"
+      ],
+      "clipAsset": "clips/buffer_spit.webp",
+      "clipFrameCount": 278,
+      "frameRate": 60.0,
+      "facing": "front",
+      "looping": false
+    }
+  },
+  "transitions": [],
+  "fallbackIntents": {
+    "plugin.buffer.ingest": "emotion.happy",
+    "plugin.buffer.swallow": "emotion.happy",
+    "plugin.buffer.deliver": "emotion.happy",
+    "plugin.buffer.spit": "idle.front"
+  }
+}
