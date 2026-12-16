@@ -6,8 +6,8 @@ public enum ThemeAppearanceMode: String, Sendable, Codable, Equatable {
 }
 
 /// Declarative JSON skin/theme contract driving both the native Clay UI Kit window
-/// (`docs/design/ui-kit-standard.md`) and pet stage overlays (bubbles, quick-add button,
-/// empty state) with 0ms hot-swapping and 100% backwards-compatible `Codable` decoding.
+/// and pet stage overlays (bubbles, quick-add button, empty state)
+/// with 0ms hot-swapping and 100% backwards-compatible `Codable` decoding.
 public struct UIThemeManifest: Sendable, Codable, Equatable {
   public let themeId: String
   public let displayName: String

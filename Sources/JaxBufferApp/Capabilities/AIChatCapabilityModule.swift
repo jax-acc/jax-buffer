@@ -39,13 +39,14 @@ public final class AIChatCapabilityModule: PetCapabilityModule {
     guard !isActive else { return }
     runtimeContext = context
     isActive = true
-    context.autonomyController?.isAIChatModuleActive = true
+    context.autonomyController?.allowsAutonomousReflection = true
   }
 
   public func deactivate(context: CapabilityRuntimeContext) {
     guard isActive else { return }
+    context.revokePlayback(moduleId: descriptor.id)
     isActive = false
-    context.autonomyController?.isAIChatModuleActive = false
+    context.autonomyController?.allowsAutonomousReflection = false
   }
 
   public func homeSummaryBadge() -> String? {
@@ -625,4 +626,10 @@ struct AIChatDashboardView: View {
       apiKeyDraft = ""
     }
   }
+}
+
+extension AIChatCapabilityModule: WindowPresentationCapability {
+  public var windowRoute: String { PetHubRouteId.aiChat }
+  public var routeAlias: String { "ai" }
+  public var windowLayout: CapabilityWindowLayout { .conversation }
 }

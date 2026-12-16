@@ -1,0 +1,464 @@
+{
+  "schemaVersion": 1,
+  "intents": [
+    {
+      "intentId": "idle.front",
+      "title": "松弛待机",
+      "group": "other",
+      "priorityCap": 1
+    },
+    {
+      "intentId": "fidget.wink",
+      "title": "得意眨眼",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/idle_smug.webp"
+    },
+    {
+      "intentId": "emotion.happy",
+      "title": "开心微笑",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/wave1_happy.webp"
+    },
+    {
+      "intentId": "emotion.shy",
+      "title": "害羞脸红",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/phase1_shy.webp"
+    },
+    {
+      "intentId": "emotion.laugh",
+      "title": "大笑打滚",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/phase1_laugh.webp",
+      "audioSync": {
+        "mode": "accompaniment",
+        "audioKey": "emotion.laugh",
+        "sampleRate": 44100
+      }
+    },
+    {
+      "intentId": "emotion.curious",
+      "title": "好奇盯看",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/emotion_curious.webp"
+    },
+    {
+      "intentId": "emotion.drowsy",
+      "title": "犯困打盹",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/wave1_drowsy.webp"
+    },
+    {
+      "intentId": "emotion.grievance",
+      "title": "委屈抱肚",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/phase1_grievance.webp"
+    },
+    {
+      "intentId": "emotion.calm_heal",
+      "title": "忧郁释怀",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/emotion_calm_heal.webp"
+    },
+    {
+      "intentId": "sit.ledge",
+      "title": "窗沿坐姿",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/sit_ledge_chin.webp"
+    },
+    {
+      "intentId": "peek.edge",
+      "title": "探头偷瞄",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/peek_edge_v6.webp"
+    },
+    {
+      "intentId": "sleep.prone",
+      "title": "坐地打盹",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/wave1_sleep_prone.webp"
+    },
+    {
+      "intentId": "sleep.supine",
+      "title": "仰面睡觉",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/sleep_supine.webp"
+    },
+    {
+      "intentId": "think.front",
+      "title": "托腮审视",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/think_chin.webp"
+    },
+    {
+      "intentId": "walk.normal",
+      "title": "自然步行",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/walk_normal_34.webp"
+    },
+    {
+      "intentId": "walk.strut",
+      "title": "拽步走路",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/walk_strut_60.webp"
+    },
+    {
+      "intentId": "run.sprint",
+      "title": "奔跑冲刺",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/run_sprint.webp"
+    },
+    {
+      "intentId": "dance.hip",
+      "title": "左右顶胯舞",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/dance_hip_60.webp",
+      "audioSync": {
+        "mode": "accompaniment",
+        "audioKey": "dance.hip",
+        "sampleRate": 44100
+      }
+    },
+    {
+      "intentId": "pickup.flail",
+      "title": "被拎起扑腾",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/pickup_flail_60.webp"
+    },
+    {
+      "intentId": "pickup.fall",
+      "title": "悬空下坠",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/pickup_fall_60.webp"
+    },
+    {
+      "intentId": "pickup.showcase",
+      "title": "被拎起全戏",
+      "group": "other",
+      "priorityCap": 1
+    },
+    {
+      "intentId": "jump.land",
+      "title": "腾跃稳落",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/jump_land_34.webp"
+    },
+    {
+      "intentId": "action.rain_walk",
+      "title": "在雨中漫步",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/rain_walk.webp",
+      "audioSync": {
+        "mode": "accompaniment",
+        "audioKey": "action.rain_walk",
+        "sampleRate": 44100
+      }
+    },
+    {
+      "intentId": "crash.dizzy",
+      "title": "摔晕冒星",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/crash_dizzy.webp"
+    },
+    {
+      "intentId": "dance.world_abandons_me",
+      "title": "世界抛弃我",
+      "group": "dance",
+      "priorityCap": 1,
+      "clipAsset": "clips/performances/world_abandons_me.webp",
+      "audioSync": {
+        "mode": "audioClocked",
+        "audioKey": "dance.world_abandons_me",
+        "sampleRate": 48000,
+        "samplesPerFrame": 800
+      }
+    },
+    {
+      "intentId": "dance.synchronized_crew",
+      "title": "齐舞",
+      "group": "dance",
+      "priorityCap": 1,
+      "clipAsset": "clips/performances/synchronized_crew.webp",
+      "audioSync": {
+        "mode": "audioClocked",
+        "audioKey": "dance.synchronized_crew",
+        "sampleRate": 48000,
+        "samplesPerFrame": 800
+      }
+    },
+    {
+      "intentId": "dance.social_shuffle",
+      "title": "社会摇",
+      "group": "dance",
+      "priorityCap": 1,
+      "clipAsset": "clips/performances/social_shuffle.webp",
+      "audioSync": {
+        "mode": "audioClocked",
+        "audioKey": "dance.social_shuffle",
+        "sampleRate": 48000,
+        "samplesPerFrame": 800
+      }
+    },
+    {
+      "intentId": "dance.kpop_sync",
+      "title": "K-pop 齐舞",
+      "group": "dance",
+      "priorityCap": 1,
+      "clipAsset": "clips/performances/kpop_sync.webp",
+      "audioSync": {
+        "mode": "audioClocked",
+        "audioKey": "dance.kpop_sync",
+        "sampleRate": 48000,
+        "samplesPerFrame": 800
+      }
+    },
+    {
+      "intentId": "dance.shadow_flow",
+      "title": "影流之舞",
+      "group": "dance",
+      "priorityCap": 1,
+      "clipAsset": "clips/performances/shadow_flow.webp",
+      "audioSync": {
+        "mode": "audioClocked",
+        "audioKey": "dance.shadow_flow",
+        "sampleRate": 48000,
+        "samplesPerFrame": 800
+      }
+    },
+    {
+      "intentId": "dance.mvp",
+      "title": "MVP 舞",
+      "group": "dance",
+      "priorityCap": 1,
+      "clipAsset": "clips/performances/mvp.webp",
+      "audioSync": {
+        "mode": "audioClocked",
+        "audioKey": "dance.mvp",
+        "sampleRate": 48000,
+        "samplesPerFrame": 800
+      }
+    },
+    {
+      "intentId": "dance.victory",
+      "title": "胜利之舞",
+      "group": "dance",
+      "priorityCap": 1,
+      "clipAsset": "clips/performances/victory.webp",
+      "audioSync": {
+        "mode": "audioClocked",
+        "audioKey": "dance.victory",
+        "sampleRate": 48000,
+        "samplesPerFrame": 800
+      }
+    },
+    {
+      "intentId": "action.offer_water",
+      "title": "递水提醒",
+      "group": "water",
+      "priorityCap": 1,
+      "clipAsset": "clips/performances/offer_water.webp"
+    },
+    {
+      "intentId": "eat.chew_sweet",
+      "title": "咔嚓啃零嘴",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/eat_chew_sweet.webp"
+    },
+    {
+      "intentId": "eat.drink_sip",
+      "title": "咕嘟吸果汁",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/eat_drink_sip.webp"
+    },
+    {
+      "intentId": "eat.pop_zing",
+      "title": "噼啪跳跳糖",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/eat_pop_zing.webp"
+    },
+    {
+      "intentId": "eat.spicy_burst",
+      "title": "嘶哈喷火辣",
+      "group": "other",
+      "priorityCap": 1,
+      "clipAsset": "clips/eat_spicy_burst.webp"
+    },
+    {
+      "intentId": "pose.chin_rest_stand",
+      "title": "单手托腮",
+      "group": "chinRest",
+      "priorityCap": 1,
+      "tooltip": "4K 原版单手抵下巴深思，表面平静内心戏排满",
+      "clipAsset": "clips/pose_chin_rest_stand.webp"
+    },
+    {
+      "intentId": "pose.chin_rest_squat",
+      "title": "蹲姿托腮",
+      "group": "chinRest",
+      "priorityCap": 1,
+      "tooltip": "《奶蛙学》001 经典蹲地双手捧腮歪头微笑",
+      "clipAsset": "clips/pose_chin_rest_squat.webp"
+    },
+    {
+      "intentId": "pose.chin_rest_prone",
+      "title": "趴地托腮",
+      "group": "chinRest",
+      "priorityCap": 1,
+      "tooltip": "趴地双手捧脸、身后翘起双脚悠闲轻晃",
+      "clipAsset": "clips/pose_chin_rest_prone.webp"
+    },
+    {
+      "intentId": "pose.cheek_rest",
+      "title": "歪头托腮",
+      "group": "chinRest",
+      "priorityCap": 1,
+      "tooltip": "全身站姿单手轻贴腮帮温柔歪头微笑",
+      "clipAsset": "clips/pose_cheek_rest.webp"
+    },
+    {
+      "intentId": "pose.kungfu",
+      "title": "功夫马步",
+      "group": "martial",
+      "priorityCap": 1,
+      "tooltip": "原版跳步扎马步，上掌下拳淡定收势",
+      "clipAsset": "clips/pose_kungfu.webp"
+    },
+    {
+      "intentId": "pose.battle_stance",
+      "title": "战斗双拳",
+      "group": "martial",
+      "priorityCap": 1,
+      "tooltip": "压眼皮怒视、弓步双拳护胸蓄势呼喝",
+      "clipAsset": "clips/pose_battle_stance.webp"
+    },
+    {
+      "intentId": "pose.high_kick",
+      "title": "功夫飞踢",
+      "group": "martial",
+      "priorityCap": 1,
+      "tooltip": "蓄力单腿高抬侧踢、双掌张开热血呐喊",
+      "clipAsset": "clips/pose_high_kick.webp"
+    },
+    {
+      "intentId": "pose.shadow_box",
+      "title": "打空气拳",
+      "group": "martial",
+      "priorityCap": 1,
+      "tooltip": "与想象中的敌人展开侧身直拳勾拳连击",
+      "clipAsset": "clips/pose_shadow_box.webp"
+    },
+    {
+      "intentId": "pose.green_gloves",
+      "title": "绿手套拳",
+      "group": "martial",
+      "priorityCap": 1,
+      "tooltip": "淡定脸甩出亮绿拳击手套胸前砰砰碰拳",
+      "clipAsset": "clips/pose_green_gloves.webp"
+    },
+    {
+      "intentId": "pose.defiance",
+      "title": "以下犯上",
+      "group": "tsundere",
+      "priorityCap": 1,
+      "tooltip": "原版招牌双指一上一下冷漠审视，下一秒乖巧回正",
+      "clipAsset": "clips/pose_defiance.webp"
+    },
+    {
+      "intentId": "pose.finger_wag",
+      "title": "单指挑衅",
+      "group": "tsundere",
+      "priorityCap": 1,
+      "tooltip": "傲娇昂头竖食指摇摆“你没资格管”",
+      "clipAsset": "clips/pose_finger_wag.webp"
+    },
+    {
+      "intentId": "pose.arms_crossed",
+      "title": "抱臂不爽",
+      "group": "tsundere",
+      "priorityCap": 1,
+      "tooltip": "双臂紧抱胸前、上眼皮下压撇嘴生闷气",
+      "clipAsset": "clips/pose_arms_crossed.webp"
+    }
+  ],
+  "reservedPose": {
+    "intentId": "pose.typing_work",
+    "title": "赛博敲键盘",
+    "menuTitle": "陪我敲键盘",
+    "tooltip": "认真低头狂敲空气小键盘陪你赶工，偶尔挠头叹气"
+  },
+  "pluginTitles": {
+    "plugin.buffer.swallow": "吞卡入肚",
+    "plugin.buffer.spit": "噗地吐卡"
+  },
+  "pokeCounterIntents": [
+    "pose.defiance",
+    "pose.finger_wag",
+    "pose.arms_crossed",
+    "pose.kungfu",
+    "pose.battle_stance",
+    "pose.high_kick",
+    "pose.shadow_box",
+    "pose.green_gloves"
+  ],
+  "independentAI": [
+    "idle.front",
+    "sit.ledge",
+    "peek.edge",
+    "walk.normal",
+    "walk.strut",
+    "dance.hip",
+    "action.rain_walk",
+    "emotion.happy",
+    "emotion.laugh",
+    "emotion.grievance",
+    "sleep.prone"
+  ],
+  "directChatExtras": [
+    "dance.world_abandons_me",
+    "dance.synchronized_crew",
+    "dance.social_shuffle",
+    "dance.kpop_sync",
+    "dance.shadow_flow",
+    "dance.mvp",
+    "dance.victory",
+    "action.offer_water",
+    "crash.dizzy",
+    "pose.chin_rest_stand",
+    "pose.chin_rest_squat",
+    "pose.chin_rest_prone",
+    "pose.cheek_rest",
+    "pose.kungfu",
+    "pose.battle_stance",
+    "pose.high_kick",
+    "pose.shadow_box",
+    "pose.green_gloves",
+    "pose.defiance",
+    "pose.finger_wag",
+    "pose.arms_crossed"
+  ]
+}

@@ -8,8 +8,7 @@ import XCTest
 
 @MainActor
 func bundledBuiltInPack() throws -> (URL, PackRegistry) {
-  let directory = try XCTUnwrap(Bundle.module.url(forResource: "BuiltInPacks", withExtension: nil))
-    .appendingPathComponent("default_naiwa", isDirectory: true)
+  let directory = try AssetRootLocator.current.get().builtInPack
   let registry = PackRegistry()
   registry.registerPackDirectory(directory, layer: .builtIn)
   XCTAssertTrue(registry.validationIssues.isEmpty, "\(registry.validationIssues)")
@@ -409,8 +408,7 @@ final class PetExperienceTests: XCTestCase {
       telemetryProducer: telemetry
     )
     autonomy.waitsForTransitionQueueBeforeCountdown = false
-
-    // 1. Companion mode weights re-normalize cleanly when patrol/dance toggles change
+    autonomy.windowGeometrySensor.setSyntheticWindow(nil)
     autonomy.updateCompanionMode(.balanced)
     autonomy.updateRules {
       $0.allowAutonomousPatrol = false
@@ -1270,6 +1268,7 @@ final class PetExperienceTests: XCTestCase {
     )
     autonomy.waitsForTransitionQueueBeforeCountdown = false
     autonomy.skipsQuickBeatDelayForTesting = true
+    autonomy.windowGeometrySensor.setSyntheticWindow(nil)
     var fakeNowMs: Int64 = 100_000
     autonomy.stateMachine.nowMsProvider = { fakeNowMs }
 
@@ -1452,6 +1451,7 @@ final class PetExperienceTests: XCTestCase {
     )
     autonomy.waitsForTransitionQueueBeforeCountdown = false
     autonomy.skipsQuickBeatDelayForTesting = true
+    autonomy.windowGeometrySensor.setSyntheticWindow(nil)
 
     var fakeNowMs: Int64 = 100_000
     autonomy.stateMachine.nowMsProvider = { fakeNowMs }
@@ -1658,6 +1658,7 @@ final class PetExperienceTests: XCTestCase {
     )
     autonomy.waitsForTransitionQueueBeforeCountdown = false
     autonomy.skipsQuickBeatDelayForTesting = true
+    autonomy.windowGeometrySensor.setSyntheticWindow(nil)
     var fakeNowMs: Int64 = 300_000
     autonomy.stateMachine.nowMsProvider = { fakeNowMs }
 
@@ -2051,6 +2052,7 @@ final class PetExperienceTests: XCTestCase {
     )
     autonomy.waitsForTransitionQueueBeforeCountdown = false
     autonomy.skipsQuickBeatDelayForTesting = true
+    autonomy.windowGeometrySensor.setSyntheticWindow(nil)
     defer { autonomy.stop() }
 
     // 1. Verify exact 0.00px Plan A geometry math for BOTH .left (native) and .right (mirrored) window edges at 1.0x
@@ -2260,6 +2262,7 @@ final class PetExperienceTests: XCTestCase {
     )
     autonomy.waitsForTransitionQueueBeforeCountdown = false
     autonomy.portalFallRollOverrideForTesting = 0.05
+    autonomy.windowGeometrySensor.setSyntheticWindow(nil)
     defer { autonomy.stop() }
 
     let startFrame = try XCTUnwrap(stage.primaryActorScreenFrame)
@@ -2485,6 +2488,7 @@ final class PetExperienceTests: XCTestCase {
     )
     autonomy.waitsForTransitionQueueBeforeCountdown = false
     autonomy.skipsQuickBeatDelayForTesting = true
+    autonomy.windowGeometrySensor.setSyntheticWindow(nil)
     var fakeNowMs: Int64 = 500_000
     autonomy.stateMachine.nowMsProvider = { fakeNowMs }
 
@@ -2548,7 +2552,7 @@ final class PetExperienceTests: XCTestCase {
     stage.skipsSnackFlightAnimationForTesting = true
     autonomy.waitsForTransitionQueueBeforeCountdown = false
 
-    // 1. All 6 3D snack props + Buffer & Reminder 3D badge props resolve cleanly from BuiltInPacks!
+    // 1. All 6 3D snack props + Buffer & Reminder 3D badge props resolve cleanly from the built-in pack!
     for snack in SnackKind.allCases {
       XCTAssertNotNil(ClayPropAssetCache.snackImage(for: snack), "Missing 3D prop PNG for \(snack.rawValue)")
     }
@@ -2736,6 +2740,7 @@ final class PetExperienceTests: XCTestCase {
     )
     autonomy.waitsForTransitionQueueBeforeCountdown = false
     autonomy.skipsQuickBeatDelayForTesting = true
+    autonomy.windowGeometrySensor.setSyntheticWindow(nil)
     stage.skipsSnackFlightAnimationForTesting = true
     var fakeNowMs: Int64 = 3_000_000
     autonomy.stateMachine.nowMsProvider = { fakeNowMs }
@@ -3168,7 +3173,7 @@ final class PetExperienceTests: XCTestCase {
     XCTAssertTrue(scaledRes.isPerchedOnWindow, "200%-scale Naiwa must perch comfortably on windows with 90pt headroom")
   }
 
-  func testPixelExactSilhouetteHitTestClickThroughAndTightCursorRects() throws {
+  func testPixelExactSilhouetteHitTestClickThroughAndTightCursorRects() async throws {
     let (_, registry) = try bundledBuiltInPack()
     let theme = ThemeController(packRegistry: registry, initialThemeId: "midnight_frog")
     let kernel = PetKernel(packRegistry: registry)
@@ -3188,11 +3193,14 @@ final class PetExperienceTests: XCTestCase {
     let frame = panel.frame
     XCTAssertEqual(frame.width, 392, accuracy: 0.5)
     XCTAssertEqual(frame.height, 392, accuracy: 0.5)
+    let masks = SilhouetteTestScheduler()
+    petView.silhouetteScheduler = masks
 
     // Ensure GPU layer path rendered live `true_calm` / `true_calm_eyeless` sprite at 2.0x
     panel.tickRenderer(dt: 1.0 / 60.0, blackboard: kernel.blackboard)
     XCTAssertTrue(petView.isUsingGPUFastPathNow)
 
+    await masks.flush(petView)
     // Helper mapping normalized sprite (u, v) into panel-local coordinates at 2.0x:
     // canonicalH = 392 * 0.64 = 250.88, groundY = 196 - 125.44 - 36 = 34.56, baselineLift = 250.88 * 0.05729 = 14.37
     let spriteH: CGFloat = 392.0 * DesktopFloatingStageAdapter.floatingHeightRatio
@@ -3255,6 +3263,7 @@ final class PetExperienceTests: XCTestCase {
       stage.applyComposedState(ComposedActorState(actorId: ActorRef.primaryPet.id, formId: "adult_naiwa", pose: sleepPerf))
       // Advance through transition into sleep_prone loop
       for _ in 0..<220 { panel.tickRenderer(dt: 1.0 / 60.0, blackboard: kernel.blackboard) }
+      await masks.flush(petView)
       XCTAssertNil(petView.bodyZone(at: localPt(0.50, 0.84)), "Empty sky above prone-sleeping Naiwa must NOT trigger clicks")
       XCTAssertNotNil(petView.bodyZone(at: localPt(0.50, 0.38)), "Actual prone-sleeping body must remain clickable")
     }
@@ -3266,6 +3275,7 @@ final class PetExperienceTests: XCTestCase {
       stage.applyComposedState(ComposedActorState(actorId: ActorRef.primaryPet.id, formId: "adult_naiwa", pose: idlePerf))
       for _ in 0..<220 { panel.tickRenderer(dt: 1.0 / 60.0, blackboard: kernel.blackboard) }
     }
+    await masks.flush(petView)
     let bands = petView.currentSilhouetteCursorBandsForTesting
     XCTAssertGreaterThanOrEqual(bands.count, 5, "Must register multi-band pear silhouette cursor rects instead of a giant box")
     let totalBandArea = bands.reduce(CGFloat(0)) { $0 + $1.width * $1.height }
@@ -4426,13 +4436,19 @@ final class PetExperienceTests: XCTestCase {
   }
 
   func testQuickPanelBlankDoubleClickBufferFlyoutParityAndEnrichedPoseChains() throws {
-    // 1. Quick Look preview panel strictly floats above the Right-Click Quick Panel (`floatingWindow + 4`)
-    let quickPanelLevel = Int(CGWindowLevelForKey(.floatingWindow)) + 4
-    XCTAssertGreaterThan(
-      AttachmentQuickLookController.previewWindowLevel.rawValue,
-      quickPanelLevel,
-      "Attachment Quick Look must float above Level-1/Level-2 Quick Panels"
-    )
+    // 1. Verify both concrete panels, then compare their actual levels with Quick Look.
+    let primary = NaiwaQuickMenuPanel()
+    let secondary = NaiwaQuickSecondaryPanel()
+    XCTAssertEqual(AttachmentQuickLookController.previewWindowLevel, WindowLayerRole.quickLook.level)
+    XCTAssertGreaterThan(AttachmentQuickLookController.previewWindowLevel.rawValue, WindowLayerRole.choiceBubble.level.rawValue)
+    for panel in [primary as NSPanel, secondary] {
+      XCTAssertEqual(panel.level, WindowLayerRole.quickPanel.level)
+      XCTAssertGreaterThan(
+        AttachmentQuickLookController.previewWindowLevel.rawValue,
+        panel.level.rawValue,
+        "Attachment Quick Look must float above Level-1/Level-2 Quick Panels"
+      )
+    }
 
     // 2. External double-click blank-space dismissal strictly distinguishes blank desktop from app windows, pet, and panels
     let primaryRect = NSRect(x: 400, y: 200, width: 416, height: 510)

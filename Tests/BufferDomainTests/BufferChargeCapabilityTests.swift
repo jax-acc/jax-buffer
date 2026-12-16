@@ -71,8 +71,8 @@ final class BufferChargeCapabilityTests: XCTestCase {
     let expectedPluginClips: [(uri: String, frames: Int, size: Int)] = [
       ("plugin://buffer_charge/clips/buffer_swallow.webp", 320, 384),
       ("plugin://buffer_charge/clips/buffer_spit.webp", 278, 384),
-      (LayeredPetView.BufferBlackHoleVortexMode.swallow.pluginAssetURI, 72, 256),
-      (LayeredPetView.BufferBlackHoleVortexMode.spit.pluginAssetURI, 90, 256),
+      (BufferChargeEffects.swallow.assetURI, 72, 256),
+      (BufferChargeEffects.spit.assetURI, 90, 256),
     ]
     for spec in expectedPluginClips {
       let url = try XCTUnwrap(packs.resolveSafeVisualURL(named: spec.uri), "Missing plugin clip \(spec.uri)")
@@ -99,8 +99,8 @@ final class BufferChargeCapabilityTests: XCTestCase {
     XCTAssertFalse(packs.isPluginPackMounted(moduleId: moduleID))
     XCTAssertNil(packs.dialogueCatalog["buffer.swallow"])
     XCTAssertEqual(audio.loadedPluginAudioCount(owner: moduleID), 0)
-    XCTAssertNil(packs.resolveSafeVisualURL(named: LayeredPetView.BufferBlackHoleVortexMode.swallow.pluginAssetURI))
-    XCTAssertNil(packs.resolveSafeVisualURL(named: LayeredPetView.BufferBlackHoleVortexMode.spit.pluginAssetURI))
+    XCTAssertNil(packs.resolveSafeVisualURL(named: BufferChargeEffects.swallow.assetURI))
+    XCTAssertNil(packs.resolveSafeVisualURL(named: BufferChargeEffects.spit.assetURI))
     XCTAssertTrue(intents.allSatisfy { !machine.scriptRegistry.hasRegisteredScript(for: $0) })
     XCTAssertFalse(runtime.floatingStage.acceptsExternalDropFeed)
     XCTAssertFalse(runtime.floatingStage.supportsLeftQuickAdd)
@@ -329,9 +329,9 @@ final class BufferChargeCapabilityTests: XCTestCase {
     let view = try XCTUnwrap(stage.primaryActorPanel?.petView)
     XCTAssertTrue(view.isUsingGPUFastPathNow)
 
-    stage.setBufferDropHoverAura(true)
-    stage.triggerBufferIngestAura()
-    stage.triggerBufferSpitRipple()
+    stage.setDropHoverAura(true)
+    stage.emitParticles(.travelingGlow)
+    stage.emitParticles(.outwardRipple)
     stage.triggerCelebrationSparks()
     XCTAssertTrue(view.isUsingGPUFastPathNow)
     XCTAssertTrue(runtime.bufferModule.ingestDrop(text: "收下", fileURLs: [], images: [], fromDesktopPet: false))
@@ -582,8 +582,14 @@ final class BufferChargeCapabilityTests: XCTestCase {
     XCTAssertEqual(module.bellyBounceRevision, beforeBounce + 1)
     XCTAssertEqual(module.bellyFullnessTier, .cozy)
     XCTAssertEqual(module.lastPostSwallowTierForTesting, .cozy)
-    XCTAssertEqual(view.lastBufferBlackHoleVortexModeForTesting, .swallow)
-    XCTAssertTrue(view.isBufferBlackHoleVortexActiveForTesting)
+    for frame in 0...98 {
+      if frame > 0 { view.tick(dt: 1.0 / 60, blackboard: runtime.kernel.blackboard) }
+      XCTAssertEqual(view.committedBodyFrame, frame)
+      let active = (24..<96).contains(frame)
+      XCTAssertEqual(view.isOverlayActive, active)
+      XCTAssertEqual(view.committedOverlayFrame, active ? frame - 24 : nil)
+      if active { XCTAssertEqual(view.lastOverlayChannel, BufferChargeEffects.swallow.channel) }
+    }
     XCTAssertTrue(view.isUsingGPUFastPathNow)
 
     // 4. Poking within 6s of swallowing triggers belly-poke easter egg once, then falls back cleanly
@@ -602,8 +608,8 @@ final class BufferChargeCapabilityTests: XCTestCase {
     XCTAssertTrue(module.canvasItems.contains { $0.id == composed.id })
     XCTAssertNil(fx.quickSpitItemIdForTesting, "When Buffer panel is open, spat card flies straight into panel without duplicate quick-spit toast")
     XCTAssertEqual(fx.lastFlightDirectionForTesting, .fromPet)
-    XCTAssertEqual(view.lastBufferBlackHoleVortexModeForTesting, .spit)
-    XCTAssertTrue(view.isBufferBlackHoleVortexActiveForTesting)
+    XCTAssertEqual(view.lastOverlayChannel, BufferChargeEffects.spit.channel)
+    XCTAssertTrue(view.isOverlayActive)
     XCTAssertTrue(view.isUsingGPUFastPathNow)
     module.handleDesktopLiftShakeSessionEnded()
 
@@ -646,7 +652,7 @@ final class BufferChargeCapabilityTests: XCTestCase {
 
     // 9. Disabling Buffer Charge plugin cleanly stops & clears active black-hole vortex overlay
     runtime.capabilityRegistry.setModuleEnabled(moduleID, enabled: false)
-    XCTAssertFalse(view.isBufferBlackHoleVortexActiveForTesting)
+    XCTAssertFalse(view.isOverlayActive)
     XCTAssertTrue(view.isUsingGPUFastPathNow)
   }
 
@@ -747,8 +753,7 @@ final class BufferChargeCapabilityTests: XCTestCase {
 
 
   private func fixturePNG() throws -> Data {
-    let url = try XCTUnwrap(AppRuntimeBootstrap.locateBuiltInPackDirectory()).deletingLastPathComponent()
-      .deletingLastPathComponent().appendingPathComponent("AppIcons/brand_flag_eye.png")
+    let url = try AssetRootLocator.current.get().brand
     return try Data(contentsOf: url)
   }
 }

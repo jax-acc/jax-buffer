@@ -127,7 +127,7 @@ public final class ClayHoverTooltipController {
         defer: false
       )
       created.isFloatingPanel = true
-      created.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 10)
+      created.level = WindowLayerRole.tooltip.level
       created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
       created.backgroundColor = .clear
       created.isOpaque = false

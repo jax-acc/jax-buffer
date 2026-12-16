@@ -13,6 +13,7 @@ struct BufferChargeDashboardView: View {
   @State private var mode: Mode = .workbench
   @State private var text = ""
   @State private var pending: [BufferAttachment] = []
+  @State private var imports: Set<UUID> = []
   @State private var isDropTargeted = false
   @State private var pasteMonitor: Any?
   @State private var clearConfirmation: Task<Void, Never>?
@@ -67,12 +68,14 @@ struct BufferChargeDashboardView: View {
     }
     .onAppear {
       installPasteMonitor()
-      module.notifyWorkbenchPresented(windowFrame: context.hostWindowProvider?()?.frame)
+      context.presentWorkbench(module, visible: true)
     }
     .onDisappear {
+      context.presentWorkbench(module, visible: false)
       if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
       pasteMonitor = nil
       cancelClearConfirmation()
+      imports.removeAll()
       module.discardPendingAttachments(pending)
       pending = []
     }
@@ -246,6 +249,7 @@ struct BufferChargeDashboardView: View {
             tooltip: "生成一张新的充能卡片（按回车也可快速存入）",
             action: submit
           )
+          .disabled(!imports.isEmpty)
           .transition(.scale(scale: 0.88).combined(with: .opacity))
         }
       }
@@ -425,7 +429,7 @@ struct BufferChargeDashboardView: View {
   }
 
   private func submit() {
-    guard module.commitComposedCard(text: text, pendingAttachments: pending) != nil else { return }
+    guard imports.isEmpty, module.commitComposedCard(text: text, pendingAttachments: pending) != nil else { return }
     text = ""
     pending = []
   }
@@ -437,7 +441,7 @@ struct BufferChargeDashboardView: View {
     let activationID = module.activationID
     let consume: (NSApplication.ModalResponse) -> Void = { response in
       guard response == .OK, module.activationID == activationID else { return }
-      pending += module.ingestPendingFiles(panel.urls)
+      attachToDraft(files: panel.urls, images: [])
     }
     if let window = context.hostWindowProvider?() {
       panel.beginSheetModal(for: window, completionHandler: consume)
@@ -452,10 +456,19 @@ struct BufferChargeDashboardView: View {
 
   private func pasteAttachments() -> Bool {
     let (files, data) = BufferChargeCapabilityModule.pasteboardFilesAndImage(.general)
-    var additions = module.ingestPendingFiles(files)
-    if let data, let image = module.ingestPendingImageData(data) { additions.append(image) }
-    pending += additions
-    return !additions.isEmpty
+    return attachToDraft(files: files, images: data.map { [$0] } ?? [])
+  }
+
+  @discardableResult
+  private func attachToDraft(files: [URL], images: [Data]) -> Bool {
+    let id = UUID()
+    let accepted = module.stageAttachments(files: files, images: images, onFinish: { imports.remove(id) }) {
+      guard imports.contains(id) else { return false }
+      pending += $0
+      return true
+    }
+    if accepted { imports.insert(id) }
+    return accepted
   }
 
   private func installPasteMonitor() {
@@ -490,7 +503,7 @@ struct BufferChargeDashboardView: View {
         }
       }
       guard module.activationID == activationID, !DeliveryEngine.shared.isInternalDragActive else { return }
-      _ = module.ingestDrop(text: texts.joined(separator: "\n"), fileURLs: files, images: images, fromDesktopPet: false)
+      _ = module.enqueueDrop(text: texts.joined(separator: "\n"), fileURLs: files, images: images, fromDesktopPet: false)
     }
     return true
   }
@@ -756,7 +769,7 @@ private struct BufferChargeCardView: View {
       },
       onDropOnPet: { id in
         guard module.activationID == activationID else { return }
-        module.swallowCard(itemId: id, source: "桌面拖拽")
+        module.swallowCard(itemId: id, source: "桌面拖拽", launchFromScreenPoint: NSEvent.mouseLocation)
       },
       onDeliveredExternally: { id, needsAccessibilityForText in
         guard module.activationID == activationID else { return }
@@ -774,7 +787,9 @@ private struct BufferChargeCardView: View {
           targetAppName: targetAppName,
           sourceCardScreenPoint: sourcePt
         )
-      }
+      },
+      deliveryContext: module.deliveryContext(source: context.hostWindowProvider?()?.frame.origin.applying(
+        CGAffineTransform(translationX: 160, y: 260)))
     )
     .accessibilityHidden(true)
   }
@@ -878,15 +893,8 @@ enum BufferChargeSnapshotFixtures {
   }
 
   nonisolated private static func bundledIconData() -> Data? {
-    let resourceRoot = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL : Bundle.module.resourceURL
-    if let url = resourceRoot?.appendingPathComponent("AppIcons/brand_flag_eye.png"),
-       let data = try? Data(contentsOf: url) {
-      return data
-    }
-    if let url = Bundle.main.url(forResource: "brand_flag_eye", withExtension: "png", subdirectory: "AppIcons") {
-      return try? Data(contentsOf: url)
-    }
-    return nil
+    guard let url = AssetRootLocator.shared?.brand else { return nil }
+    return try? Data(contentsOf: url)
   }
 
   private static func fallbackPNG() -> Data? {

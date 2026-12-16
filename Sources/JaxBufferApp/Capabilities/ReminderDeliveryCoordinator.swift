@@ -233,7 +233,5 @@ public final class ReminderDeliveryCoordinator {
     return .wait
   }
 
-  static let performanceIntents: Set<String> = Set([
-    "dance.hip", "walk.strut", "action.rain_walk", "emotion.laugh",
-  ]).union(BasicDanceCatalog.performanceIDs)
+  static let performanceIntents = BasicDanceCatalog.protectedUserPerformances
 }

@@ -191,13 +191,22 @@ public final class CapabilityRuntimeContext {
   public var onNavigateToRoute: (@MainActor (String) -> Void)?
   public var onToggleMainWindow: (@MainActor () -> Void)?
   public var onExpandMainWindowToRoute: (@MainActor (String) -> Void)?
-  public var onRequestMiniGameCanvasSize: (@MainActor (CGSize?) -> Void)?
+  public var onRequestCanvasSize: (@MainActor (CGSize?) -> Void)?
+  public var onRequestMiniGameCanvasSize: (@MainActor (CGSize?) -> Void)? {
+    get { onRequestCanvasSize }
+    set { onRequestCanvasSize = newValue }
+  }
   public var hostWindowProvider: (@MainActor () -> NSWindow?)?
 
+  weak var registry: CapabilityRegistry?
+  var workbenchFrame: (@MainActor (String) -> NSRect?)?
+  var quickSurfaceDestination: (@MainActor (String) -> NSPoint?)?
   weak var autonomyController: PetAutonomyController?
   var appContext: AppContextSnapshot?
   var onReminderContextChanged: (() -> Void)?
   var onMiniGameRoundEnded: (() -> Void)?
+  var onPackAssetsRefreshed: (() -> Void)?
+  var onCapabilitiesDidChange: (() -> Void)?
   public var isMiniGameSessionActive = false {
     didSet { if oldValue != isMiniGameSessionActive { onReminderContextChanged?() } }
   }
@@ -242,6 +251,15 @@ public final class CapabilityRuntimeContext {
     self.pluginPacksRootDirectory = pluginPacksRootDirectory
   }
 
+  func presentWorkbench(_ module: any WindowPresentationCapability, visible: Bool) {
+    let frame = visible ? hostWindowProvider?()?.frame : nil
+    if let registry {
+      registry.presentWorkbench(route: module.windowRoute, visible: visible, frame: frame)
+    } else if module.isActive {
+      module.workbenchPresentationChanged(visible: visible, frame: frame)
+    }
+  }
+
   public func pluginPackDirectory(for moduleId: String) -> URL? {
     guard PackPathSecurity.isSafePluginModuleId(moduleId), let root = pluginPacksRootDirectory,
           let directory = PackPathSecurity.resolveSafeURL(relativePath: moduleId, inside: root),
@@ -262,6 +280,8 @@ public final class CapabilityRuntimeContext {
         owner: moduleId, audioMap: registry.pluginAudioFiles(moduleId: moduleId), baseDirectory: directory
       )
     }
+    let activation = NativeAudioPlayer.shared.ownerActivationID(for: moduleId) ?? playbackActivation(for: moduleId) ?? UUID()
+    floatingStage.playbackEvents.activate(moduleId, as: activation)
     autonomyController?.stateMachine.registerPluginScripts(sceneScripts, owner: moduleId)
     if packDirectory != nil {
       refreshPluginAssets(previousDialogueCatalog: previousDialogueCatalog)
@@ -270,6 +290,7 @@ public final class CapabilityRuntimeContext {
   }
 
   public func unmountPluginAssets(moduleId: String) {
+    revokePlayback(moduleId: moduleId)
     let registry = kernel.packRegistry
     let formId = kernel.stateStore.profile.activeFormId
     let machine = autonomyController?.stateMachine
@@ -301,6 +322,7 @@ public final class CapabilityRuntimeContext {
     parasiteStage.clearAllAssetCaches(resync: false)
     kernel.refreshPackAssets(previousDialogueCatalog: previousDialogueCatalog, removedPrimaryIntents: removedPrimaryIntents)
     autonomyController?.reconcileAfterPackAssetRefresh()
+    onPackAssetsRefreshed?()
   }
 
   public func dataDirectory(for moduleId: String) -> URL {
@@ -347,20 +369,6 @@ public protocol PetCapabilityModule: AnyObject {
   /// Optional live sync when `AppSettings` updates.
   func handleSettingsChanged(_ settings: AppSettings, context: CapabilityRuntimeContext)
 
-  /// Whether this active module wants the desktop pet's hover `+` quick-add trigger.
-  var supportsDesktopQuickAdd: Bool { get }
-  /// Whether this active module accepts files/images/text dragged directly onto the pet.
-  var acceptsExternalDrop: Bool { get }
-
-  func handleExternalDrop(
-    text: String?,
-    fileURLs: [URL],
-    imageData: Data?,
-    screenPoint: NSPoint,
-    onParasiteStage: Bool,
-    context: CapabilityRuntimeContext
-  ) -> Bool
-
   /// Optional compact summary chip shown on Pet Home when enabled (e.g. `"3 条待发"` / `"28分钟后喝水"`).
   func homeSummaryBadge() -> String?
   /// Optional gentle hint shown in Capability Center when disabled (e.g. `"本地保留 4 条历史充能"`).
@@ -392,16 +400,6 @@ public protocol PetCapabilityModule: AnyObject {
 
 public extension PetCapabilityModule {
   func handleSettingsChanged(_ settings: AppSettings, context: CapabilityRuntimeContext) {}
-  var supportsDesktopQuickAdd: Bool { false }
-  var acceptsExternalDrop: Bool { false }
-  func handleExternalDrop(
-    text: String?,
-    fileURLs: [URL],
-    imageData: Data?,
-    screenPoint: NSPoint,
-    onParasiteStage: Bool,
-    context: CapabilityRuntimeContext
-  ) -> Bool { false }
   func homeSummaryBadge() -> String? { nil }
   func disabledDataHint() -> String? { nil }
   func contributedContextMenuItems(context: CapabilityRuntimeContext) -> [CapabilityMenuItem] { [] }
@@ -414,4 +412,95 @@ public extension PetCapabilityModule {
   var settingsAnchorId: String? { nil }
   var settingsAnchorLabel: String? { nil }
   func makeSettingsSectionView(context: CapabilityRuntimeContext) -> AnyView? { nil }
+}
+
+@MainActor
+public protocol DropReceivingCapability: PetCapabilityModule {
+  var supportsDesktopQuickAdd: Bool { get }
+  var acceptsExternalDrop: Bool { get }
+  var internalDropType: NSPasteboard.PasteboardType? { get }
+  func handleExternalDrop(
+    text: String?, fileURLs: [URL], imageData: Data?, screenPoint: NSPoint,
+    onParasiteStage: Bool, context: CapabilityRuntimeContext
+  ) -> Bool
+  func handleInternalDrop(_ source: any PetInternalDragSource) -> Bool
+  func handleDesktopDropHoverChanged(hovering: Bool, isInternalCard: Bool)
+  func handleDesktopDropApproachChanged(approaching: Bool, isInternalCard: Bool, directionX: CGFloat)
+}
+
+public extension DropReceivingCapability {
+  var supportsDesktopQuickAdd: Bool { false }
+  var internalDropType: NSPasteboard.PasteboardType? { nil }
+  func handleInternalDrop(_ source: any PetInternalDragSource) -> Bool { false }
+  func handleDesktopDropHoverChanged(hovering: Bool, isInternalCard: Bool) {}
+  func handleDesktopDropApproachChanged(approaching: Bool, isInternalCard: Bool, directionX: CGFloat) {}
+}
+
+@MainActor
+public protocol LiftShakeHandlingCapability: PetCapabilityModule {
+  func handleDesktopLiftShakeProgress(step: Int, nowMs: Int64) -> Bool
+  func handleDesktopPetShaken(nowMs: Int64) -> Bool
+  func handleDesktopLiftShakeSessionEnded()
+  func cancelLiftEffects(_ token: LiftSessionToken)
+}
+
+@MainActor
+protocol PetPokeInterceptingCapability: PetCapabilityModule {
+  func interceptPoke() -> Bool
+}
+
+public enum CapabilityWindowLayout: Sendable { case scrolling, canvas, conversation }
+
+@MainActor
+public protocol WindowPresentationCapability: PetCapabilityModule {
+  var windowRoute: String { get }
+  var routeAlias: String { get }
+  var windowLayout: CapabilityWindowLayout { get }
+  func windowPresentationChanged(visible: Bool, frame: NSRect?)
+  func workbenchPresentationChanged(visible: Bool, frame: NSRect?)
+}
+
+public extension WindowPresentationCapability {
+  var windowLayout: CapabilityWindowLayout { .scrolling }
+  func windowPresentationChanged(visible: Bool, frame: NSRect?) {}
+  func workbenchPresentationChanged(visible: Bool, frame: NSRect?) {}
+}
+
+public enum CapabilityLifecycleEvent: Equatable, Sendable {
+  case foreground, background, screenSaverStarted, screenSaverStopped, sleep, wake, willUnload
+}
+
+/// Display lock and screen saver can overlap. Resume on the last release only.
+struct CapabilitySuspension {
+  private(set) var sleeping = false
+  private(set) var screenSaver = false
+  var suspended: Bool { sleeping || screenSaver }
+
+  mutating func update(_ event: CapabilityLifecycleEvent) -> Bool? {
+    let wasSuspended = suspended
+    switch event {
+    case .sleep: sleeping = true
+    case .wake: sleeping = false
+    case .screenSaverStarted: screenSaver = true
+    case .screenSaverStopped: screenSaver = false
+    case .willUnload: self = Self()
+    case .foreground, .background: break
+    }
+    return wasSuspended == suspended ? nil : suspended
+  }
+}
+
+@MainActor
+public protocol SystemLifecycleObservingCapability: PetCapabilityModule {
+  func handleLifecycle(_ event: CapabilityLifecycleEvent)
+}
+
+@MainActor
+public protocol NaturalCommandHandlingCapability: PetCapabilityModule {
+  func handleNaturalCommand(_ input: String) -> String?
+  func disabledCommandResponse(_ input: String) -> String?
+}
+
+public extension NaturalCommandHandlingCapability {
+  func disabledCommandResponse(_ input: String) -> String? { nil }
 }

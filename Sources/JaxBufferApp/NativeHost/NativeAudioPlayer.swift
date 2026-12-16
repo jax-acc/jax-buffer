@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 import PetCore
 import QuartzCore
@@ -61,70 +60,129 @@ public enum PetFoleyCue: String, CaseIterable, Sendable, Equatable {
   }
 }
 
-/// Multi-channel native macOS audio player driven strictly by `SettingsStore` & `PetCore`.
-/// Supports named channels (e.g. `"bed"`, `"fx"`, `"foley"`, `"voice"`) plus zero-I/O preloaded
-/// matte soft-clay Micro-Foley with automatic focus/silent suppression and anti-spam throttling.
+enum DancePreparation: Sendable {
+  case ready(AudioPlaybackHandle)
+  case muted, unavailable, timedOut, cancelled
+}
+
+typealias DancePreparationReply = @MainActor @Sendable (DancePreparation) -> Void
+
+/// Main-actor audio coordinator. Only admission, identity, scheduling and observations live here.
 @MainActor
 public final class NativeAudioPlayer {
-  public static let shared = NativeAudioPlayer()
+  public static let shared = NativeAudioPlayer(
+    backend: AudioEngineBackend(),
+    suppressOutput: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+      || ProcessInfo.processInfo.processName.lowercased().contains("xctest")
+  )
 
-  public var isEnabled: Bool = true
-  public var volume: Float = 0.55
-  /// Automatic contextual mute (set true during fullscreen focus protection, silent nap mode, or hidden stage).
-  /// Suppresses ambient foley, plugin cues, and autonomous audio without killing an explicit user-clicked music dance.
-  public var isContextSilenced: Bool = false {
+  public var isEnabled = true {
+    didSet { if oldValue != isEnabled { settingsChanged() } }
+  }
+  public var volume: Float = 0.55 {
+    didSet { if oldValue != volume { settingsChanged() } }
+  }
+  public var isContextSilenced = false {
     didSet {
-      if isContextSilenced {
-        stop(channel: "foley")
-        if !currentDanceIgnoresContextSilence {
-          dancePlayer?.stop()
-        }
-        for channel in Set(activeEntries.map(\.channel)) where channel.hasPrefix("plugin.") {
-          stop(channel: channel)
-        }
-      }
+      guard oldValue != isContextSilenced else { return }
+      policy.version &+= 1
+      if isContextSilenced { policy.contextStop = policy.version }
+      publishPolicy()
     }
   }
-  /// Hard silence when the desktop pet stage is completely hidden (stops even explicit user dances).
-  public var isStageHidden: Bool = false {
+  public var isStageHidden = false {
+    didSet { if oldValue != isStageHidden { settingsChanged() } }
+  }
+  public var explicitUserAudioIntent: String?
+  public var suppressesHardwarePlaybackForTesting: Bool {
     didSet {
-      if isStageHidden {
-        stopAll()
-      }
+      guard oldValue != suppressesHardwarePlaybackForTesting else { return }
+      policy.suppressOutput = suppressesHardwarePlaybackForTesting
+      stopAll()
     }
   }
-  /// Intent ID of the currently running explicit user-requested music dance (bypasses silent-nap / focus context mute).
-  public var explicitUserAudioIntent: String? = nil
 
-  /// Automatically disables hardware speaker output inside XCTest runs while keeping full gating & telemetry active.
-  public var suppressesHardwarePlaybackForTesting: Bool =
-    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-
-  public private(set) var lastPlayedFoleyCueForTesting: PetFoleyCue? = nil
+  public private(set) var lastPlayedFoleyCueForTesting: PetFoleyCue?
   public private(set) var lastPlayedPluginAudioForTesting: (owner: String, cueKey: String)?
   public private(set) var lastDanceStartRequestForTesting: (url: URL, ignoredContextSilence: Bool)?
-  public private(set) var lastDanceLoopedForTesting: Bool = false
-  public private(set) var foleyPlayCountForTesting: Int = 0
-  public var preloadedFoleyCueCount: Int { foleyDataCache.count }
+  public private(set) var lastDanceLoopedForTesting = false
+  public private(set) var foleyPlayCountForTesting = 0
+  public var preloadedFoleyCueCount: Int { foley.count }
 
-  private struct ActiveEntry {
-    let channel: String
-    let player: AVAudioPlayer
-  }
-
-  private var activeEntries: [ActiveEntry] = []
-  private var foleyDataCache: [PetFoleyCue: Data] = [:]
-  private var pluginAudioCache: [String: [String: Data]] = [:]
-  private var danceAudioDataCache: [URL: Data] = [:]
-  private var oneShotAudioDataCache: [URL: Data] = [:]
+  private let backend: any AudioBackendControlling
+  private let logger: PetPerfLogger
+  private let now: @MainActor () -> TimeInterval
+  typealias TimeoutScheduler = @MainActor (TimeInterval, @escaping @MainActor @Sendable () -> Void) -> Void
+  private let scheduleTimeout: TimeoutScheduler
+  private var policy = AudioPolicy()
+  private var foley: [PetFoleyCue: AudioAsset] = [:]
+  private var plugins: [String: [String: AudioAsset]] = [:]
   private var lastFoleyPlayedAtMs: [PetFoleyCue: Int64] = [:]
   private var pitchCursor: [PetFoleyCue: Int] = [:]
+  private var dance: Reservation?
 
-  private init() {}
+  init(
+    backend: any AudioBackendControlling, logger: PetPerfLogger = .shared, suppressOutput: Bool = false,
+    now: @escaping @MainActor () -> TimeInterval = { CACurrentMediaTime() },
+    scheduleTimeout: @escaping TimeoutScheduler = { delay, action in
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+    }
+  ) {
+    self.backend = backend
+    self.logger = logger
+    self.now = now
+    self.scheduleTimeout = scheduleTimeout
+    self.suppressesHardwarePlaybackForTesting = suppressOutput
+    policy.suppressOutput = suppressOutput
+    backend.submit(.policy(policy))
+  }
+
+  private var audible: Bool { isEnabled && !isStageHidden && volume > 0.01 }
+
+  public func apply(enabled: Bool, volume: Float) {
+    self.isEnabled = enabled
+    self.volume = max(0, min(1, volume))
+  }
+
+  private func settingsChanged() {
+    policy.version &+= 1
+    policy.volume = min(1, max(0, volume))
+    if !audible { policy.hardStop = policy.version }
+    publishPolicy()
+  }
+
+  private func publishPolicy() {
+    backend.submit(.policy(policy))
+    if let dance, !policy.allows(dance.track.request) {
+      discard(dance, reason: audible && !isContextSilenced ? .cancelled : .muted)
+    }
+  }
+
+  public func stop(channel: String) {
+    policy.version &+= 1
+    policy.channelStops[channel] = policy.version
+    publishPolicy()
+  }
+
+  public func stopAll() {
+    policy.version &+= 1
+    policy.hardStop = policy.version
+    policy.channelStops.removeAll(keepingCapacity: true)
+    publishPolicy()
+  }
+
+  // MARK: Asset registration
 
   public func preloadPluginAudio(owner: String, audioMap: [String: String], baseDirectory: URL) {
+    preloadPluginAudio(owner: owner, audioMap: audioMap, baseDirectory: baseDirectory, ownerActivationID: UUID())
+  }
+
+  func preloadPluginAudio(owner: String, audioMap: [String: String], baseDirectory: URL, ownerActivationID: UUID) {
+    guard PackPathSecurity.isSafePluginModuleId(owner) else { return }
     unloadPluginAudio(owner: owner)
-    var sounds: [String: Data] = [:]
+    policy.owners[owner] = ownerActivationID
+    publishPolicy()
+    var sounds: [String: AudioAsset] = [:]
     for (key, path) in audioMap {
       let relativePath: String
       if path.hasPrefix("plugin://") {
@@ -133,98 +191,98 @@ public final class NativeAudioPlayer {
       } else {
         relativePath = path
       }
-      guard let url = LayeredAudioAssetResolver.resolveMappedAudioURL(relativePath, inside: baseDirectory),
-            let data = try? Data(contentsOf: url),
-            (try? AVAudioPlayer(data: data)) != nil else { continue }
-      sounds[key] = data
+      guard let url = LayeredAudioAssetResolver.resolveMappedAudioURL(relativePath, inside: baseDirectory) else { continue }
+      sounds[key] = AudioAsset(url: url, assetRevision: policy.assetRevision, ownerActivationID: ownerActivationID)
     }
-    pluginAudioCache[owner] = sounds
+    plugins[owner] = sounds
+    preload(Array(sounds.values))
   }
 
   public func unloadPluginAudio(owner: String) {
+    plugins.removeValue(forKey: owner)
+    policy.owners.removeValue(forKey: owner)
     stop(channel: "plugin.\(owner)")
-    pluginAudioCache.removeValue(forKey: owner)
   }
 
-  public func loadedPluginAudioCount(owner: String) -> Int {
-    pluginAudioCache[owner]?.count ?? 0
-  }
+  func ownerActivationID(for owner: String) -> UUID? { policy.owners[owner] }
 
-  @discardableResult
-  public func playPluginAudio(owner: String, cueKey: String, volumeMultiplier: Float = 1.0) -> Bool {
-    guard isEnabled, !isContextSilenced, volume > 0.01,
-          let data = pluginAudioCache[owner]?[cueKey] else { return false }
-    lastPlayedPluginAudioForTesting = (owner, cueKey)
-    guard !suppressesHardwarePlaybackForTesting else { return true }
-    guard let player = try? AVAudioPlayer(data: data) else { return false }
-    return play(player, channel: "plugin.\(owner)", volumeScale: volumeMultiplier, rate: 1.0)
-  }
+  public func loadedPluginAudioCount(owner: String) -> Int { plugins[owner]?.count ?? 0 }
 
-  public func apply(enabled: Bool, volume: Float) {
-    self.isEnabled = enabled
-    self.volume = max(0, min(1, volume))
-    dancePlayer?.volume = self.volume
-    if !enabled || volume <= 0.01 {
-      stopAll()
-    }
-  }
-
-  /// Preloads all 7 tiny matte-clay WAV assets (~71 KB total) into memory for 0ms zero-I/O tactile playback.
   public func preloadFoleyAssets(baseDirectories: [URL]) {
-    let fm = FileManager.default
+    var sounds: [PetFoleyCue: AudioAsset] = [:]
     for cue in PetFoleyCue.allCases {
       for dir in baseDirectories {
-        if let safeURL = PackPathSecurity.resolveSafeURL(relativePath: cue.relativeAssetPath, inside: dir),
-           fm.fileExists(atPath: safeURL.path),
-           let data = try? Data(contentsOf: safeURL),
-           data.count > 44 {
-          foleyDataCache[cue] = data
-          break
-        }
+        guard let url = LayeredAudioAssetResolver.resolveMappedAudioURL(cue.relativeAssetPath, inside: dir) else { continue }
+        sounds[cue] = AudioAsset(url: url, assetRevision: policy.assetRevision, ownerActivationID: nil)
+        break
       }
     }
+    foley = sounds
+    preload(Array(sounds.values))
   }
 
-  /// Plays one restrained matte soft-clay Micro-Foley cue if audio is enabled, not focus/silent-muted, and past per-cue throttle.
-  @discardableResult
-  public func playFoley(
-    _ cue: PetFoleyCue,
-    volumeMultiplier: Float = 1.0,
-    nowMs explicitNowMs: Int64? = nil
-  ) -> Bool {
-    guard isEnabled, !isStageHidden, !isContextSilenced, volume > 0.01 else { return false }
-    let now = explicitNowMs ?? CoreClock.nowMs()
-    if let prev = lastFoleyPlayedAtMs[cue], (now - prev) < cue.minIntervalMs {
-      return false
-    }
-    guard let data = foleyDataCache[cue] else { return false }
+  private func preload(_ assets: [AudioAsset]) {
+    // Registration is synchronous. Reads and decoding are ordered before play on the backend.
+    let wav = assets.filter { $0.url.pathExtension.lowercased() == "wav" }
+    backend.submit(.preload(wav) { [weak self] failed in
+      guard let self, !failed.isEmpty else { return }
+      self.foley = self.foley.filter { !failed.contains($0.value) }
+      self.plugins = self.plugins.mapValues { $0.filter { !failed.contains($0.value) } }
+    })
+    for asset in assets where asset.url.pathExtension.lowercased() != "wav" { backend.submit(.prewarm(asset)) }
+  }
 
+  func invalidateAudioCaches() {
+    policy.assetRevision &+= 1
+    func refreshed(_ key: AudioAsset) -> AudioAsset {
+      AudioAsset(url: key.url, assetRevision: policy.assetRevision, ownerActivationID: key.ownerActivationID)
+    }
+    foley = foley.mapValues(refreshed)
+    plugins = plugins.mapValues { $0.mapValues(refreshed) }
+    publishPolicy()
+  }
+
+  private func asset(for url: URL, ownerActivationID: UUID?) -> AudioAsset? {
+    let owner = ownerActivationID ?? plugins.values.lazy.compactMap { map in
+      map.values.first { $0.url == url }?.ownerActivationID
+    }.first
+    let key = AudioAsset(url: url, assetRevision: policy.assetRevision, ownerActivationID: owner)
+    return policy.owns(key) ? key : nil
+  }
+
+  func prewarmDanceAudio(url: URL) {
+    prewarmDanceAudio(url: url, ownerActivationID: nil)
+  }
+
+  func prewarmDanceAudio(url: URL, ownerActivationID: UUID?) {
+    guard let asset = asset(for: url, ownerActivationID: ownerActivationID) else { return }
+    backend.submit(.prewarm(asset))
+  }
+
+  // MARK: Effects
+
+  @discardableResult
+  public func playPluginAudio(owner: String, cueKey: String, volumeMultiplier: Float = 1) -> Bool {
+    guard isEnabled, volume > 0.01, !isContextSilenced, let asset = plugins[owner]?[cueKey] else { return false }
+    // A plugin can register a cue before the stage becomes visible. The Bool reports admission.
+    lastPlayedPluginAudioForTesting = (owner, cueKey)
+    if !isStageHidden { playEffect(asset, channel: "plugin.\(owner)", volumeScale: volumeMultiplier, rate: 1) }
+    return true
+  }
+
+  @discardableResult
+  public func playFoley(_ cue: PetFoleyCue, volumeMultiplier: Float = 1, nowMs explicitNowMs: Int64? = nil) -> Bool {
+    guard audible, !isContextSilenced, let asset = foley[cue] else { return false }
+    let now = explicitNowMs ?? CoreClock.nowMs()
+    if let previous = lastFoleyPlayedAtMs[cue], now - previous < cue.minIntervalMs { return false }
     lastFoleyPlayedAtMs[cue] = now
     lastPlayedFoleyCueForTesting = cue
     foleyPlayCountForTesting += 1
-
-    guard !suppressesHardwarePlaybackForTesting else { return true }
-
-    activeEntries.removeAll { !$0.player.isPlaying }
-    // Keep at most 4 simultaneous foley voices so rapid pokes stay crisp and never muddy
-    if activeEntries.filter({ $0.channel == "foley" }).count >= 4,
-       let index = activeEntries.firstIndex(where: { $0.channel == "foley" }) {
-      activeEntries.remove(at: index).player.stop()
-    }
-    guard let player = try? AVAudioPlayer(data: data) else { return false }
     let cycle = cue.pitchCycle
-    let idx = pitchCursor[cue, default: 0]
-    pitchCursor[cue] = (idx + 1) % max(1, cycle.count)
-    let rate = cycle[idx % max(1, cycle.count)]
-
-    player.volume = max(0, min(1, volume * cue.defaultVolumeScale * max(0.2, min(1.3, volumeMultiplier))))
-    if abs(rate - 1.0) > 0.005 {
-      player.enableRate = true
-      player.rate = rate
-    }
-    player.prepareToPlay()
-    player.play()
-    activeEntries.append(ActiveEntry(channel: "foley", player: player))
+    let index = pitchCursor[cue, default: 0]
+    pitchCursor[cue] = (index + 1) % cycle.count
+    playEffect(asset, channel: "foley", volumeScale: cue.defaultVolumeScale * max(0.2, min(1.3, volumeMultiplier)),
+               rate: cycle[index])
     return true
   }
 
@@ -234,124 +292,216 @@ public final class NativeAudioPlayer {
     lastFoleyPlayedAtMs.removeAll()
   }
 
-  // The rendering view owns the player for the lifetime of its one-shot.
-  private weak var dancePlayer: AVAudioPlayer?
-  private var currentDanceIgnoresContextSilence: Bool = false
+  public func play(url: URL?) {
+    play(url: url, channel: "fx", volumeScale: 1, rate: 1)
+  }
 
-  /// Preloads a dance track's raw bytes off the main thread so `startDance(url:)` hits warm RAM with zero SSD stall.
-  func prewarmDanceAudio(url: URL) {
-    guard danceAudioDataCache[url] == nil else { return }
-    Task.detached(priority: .utility) {
-      guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return }
-      await MainActor.run {
-        let shared = NativeAudioPlayer.shared
-        if shared.danceAudioDataCache.count >= 12 {
-          shared.danceAudioDataCache.removeAll(keepingCapacity: true)
-        }
-        shared.danceAudioDataCache[url] = data
-      }
+  public func play(url: URL?, channel: String = "fx", volumeScale: Float = 1, rate: Float = 1) {
+    guard audible, !isContextSilenced, let url, let asset = asset(for: url, ownerActivationID: nil) else { return }
+    playEffect(asset, channel: channel, volumeScale: volumeScale, rate: rate)
+  }
+
+  private func playEffect(_ asset: AudioAsset, channel: String, volumeScale: Float, rate: Float) {
+    let request = AudioRequest(performanceID: UUID(), policyVersion: policy.version, asset: asset,
+                               channel: channel, ignoreContextSilence: false)
+    let effect = AudioEffect(request: request, volumeScale: volumeScale, rate: rate)
+    dispatch(request, isDance: false, command: { .play(effect, $0) }) { [weak self] _ in
+      self?.policy.allows(request) == true
     }
   }
 
-  func startDance(url: URL, ignoreContextSilence: Bool = false, looping: Bool = false) -> AVAudioPlayer? {
-    guard isEnabled, !isStageHidden, (ignoreContextSilence || !isContextSilenced), volume > 0.01 else {
+
+  // MARK: Preparation and the common host-time barrier
+
+  @MainActor
+  private final class Reservation {
+    let track: AudioDance
+    let handle: AudioPlaybackHandle
+    let deadline: TimeInterval
+    var preparation: DancePreparationReply?
+    var start: AudioStartReply?
+    var scheduled = false
+
+    init(track: AudioDance, handle: AudioPlaybackHandle, deadline: TimeInterval, reply: @escaping DancePreparationReply) {
+      self.track = track
+      self.handle = handle
+      self.deadline = deadline
+      self.preparation = reply
+    }
+  }
+
+  /// Prepare concurrently with image decoding. A ready result owns no audible reservation yet.
+  /// The caller releases the barrier exactly once via scheduleDance after its image is ready.
+  @discardableResult
+  func prepareDanceAsync(
+    url: URL, performanceID: UUID, ignoreContextSilence: Bool = false, looping: Bool = false,
+    diagnosticHighRateSampling: Bool = false, completion: @escaping DancePreparationReply
+  ) -> AudioPlaybackHandle? {
+    prepareDanceAsync(
+      url: url, performanceID: performanceID, ignoreContextSilence: ignoreContextSilence, looping: looping,
+      diagnosticHighRateSampling: diagnosticHighRateSampling, ownerActivationID: nil, completion: completion
+    )
+  }
+
+  @discardableResult
+  func prepareDanceAsync(
+    url: URL, performanceID: UUID, ignoreContextSilence: Bool = false, looping: Bool = false,
+    diagnosticHighRateSampling: Bool = false, ownerActivationID: UUID?,
+    completion: @escaping DancePreparationReply
+  ) -> AudioPlaybackHandle? {
+    guard audible, ignoreContextSilence || !isContextSilenced else {
+      completion(.muted)
       return nil
     }
+    guard let asset = asset(for: url, ownerActivationID: ownerActivationID) else {
+      completion(.cancelled)
+      return nil
+    }
+    if let dance { discard(dance, reason: .cancelled) }
     lastDanceStartRequestForTesting = (url, ignoreContextSilence)
     lastDanceLoopedForTesting = looping
-    guard !suppressesHardwarePlaybackForTesting else { return nil }
-    let t0 = CACurrentMediaTime()
-    let wasCached = (danceAudioDataCache[url] != nil)
-    let player: AVAudioPlayer?
-    if let cached = danceAudioDataCache[url], let fromCache = try? AVAudioPlayer(data: cached) {
-      player = fromCache
-    } else if let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              let fromData = try? AVAudioPlayer(data: data) {
-      if danceAudioDataCache.count >= 16 {
-        danceAudioDataCache.removeAll(keepingCapacity: true)
+
+    let request = AudioRequest(performanceID: performanceID, policyVersion: policy.version, asset: asset,
+                               channel: "dance", ignoreContextSilence: ignoreContextSilence)
+    let highRate = diagnosticHighRateSampling || CommandLine.arguments.contains("--diag-performances")
+    let track = AudioDance(request: request, clock: AudioClockMailbox(), looping: looping,
+                           diagnosticHighRateSampling: highRate)
+    let id = request.id
+    let handle = AudioPlaybackHandle(id: id, clock: track.clock) { [weak self, backend] in
+      backend.submit(.cancel(id))
+      Task { @MainActor [weak self] in
+        guard let self, let current = self.dance, current.handle.id == id else { return }
+        self.discard(current, reason: .cancelled)
       }
-      danceAudioDataCache[url] = data
-      player = fromData
+    }
+    let timeout = Double(PlaybackSessionStateMachine.audioTimeoutMs) / 1000
+    dance = Reservation(track: track, handle: handle, deadline: now() + timeout, reply: completion)
+    scheduleTimeout(timeout) { [weak self] in
+      _ = self?.resolve(id, result: nil)
+    }
+    dispatch(request, isDance: true, command: { .prepare(track, $0) }) { [weak self] result in
+      self?.resolve(id, result: result) == true
+    }
+    return handle
+  }
+
+  /// One actor-isolated slot arbitrates both events. A delayed timer cannot let 181 ms win.
+  private func resolve(_ id: UUID, result: AudioBackendResult?) -> Bool {
+    guard let current = dance, current.handle.id == id, let reply = current.preparation else { return false }
+    let instant = now()
+    if result == nil && instant < current.deadline { return false }
+    current.preparation = nil
+    let decision: DancePreparation
+    if current.track.clock.isCancelled || !policy.allows(current.track.request) {
+      decision = .cancelled
+    } else if result == nil || instant > current.deadline {
+      decision = .timedOut
+    } else if result?.succeeded == true {
+      reply(.ready(current.handle))
+      return true
     } else {
-      player = try? AVAudioPlayer(contentsOf: url)
+      decision = .unavailable
     }
-    guard let player else { return nil }
-    dancePlayer?.stop()
-    currentDanceIgnoresContextSilence = ignoreContextSilence
-    player.numberOfLoops = looping ? -1 : 0
-    player.volume = CommandLine.arguments.contains("--diag-performances") ? 0 : volume
-    guard player.prepareToPlay(), player.play() else {
-      currentDanceIgnoresContextSilence = false
-      return nil
-    }
-    let ms = (CACurrentMediaTime() - t0) * 1000.0
-    PetPerfLogger.shared.recordAudioStart(file: url.lastPathComponent, cached: wasCached, ms: ms, isDance: true)
-    dancePlayer = player
-    return player
+    dance = nil
+    current.handle.cancel()
+    reply(decision)
+    return false
   }
 
-  public func play(url: URL?) {
-    play(url: url, channel: "fx", volumeScale: 1.0, rate: 1.0)
-  }
-
-  public func play(
-    url: URL?,
-    channel: String = "fx",
-    volumeScale: Float = 1.0,
-    rate: Float = 1.0
+  func scheduleDance(
+    _ handle: AudioPlaybackHandle, atHostTime target: TimeInterval? = nil,
+    completion: @escaping AudioStartReply
   ) {
-    guard isEnabled, !isStageHidden, !isContextSilenced, volume > 0.01, let url else { return }
-    guard !suppressesHardwarePlaybackForTesting else { return }
-    let t0 = CACurrentMediaTime()
-    let wasCached = (oneShotAudioDataCache[url] != nil)
-    let player: AVAudioPlayer?
-    if let cached = oneShotAudioDataCache[url], let fromCache = try? AVAudioPlayer(data: cached) {
-      player = fromCache
-    } else if let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              let fromData = try? AVAudioPlayer(data: data) {
-      if oneShotAudioDataCache.count >= 16 {
-        oneShotAudioDataCache.removeAll(keepingCapacity: true)
-      }
-      oneShotAudioDataCache[url] = data
-      player = fromData
-    } else {
-      player = try? AVAudioPlayer(contentsOf: url)
+    guard let current = dance, current.handle.id == handle.id, current.preparation == nil,
+          !current.scheduled, !current.track.clock.isCancelled, policy.allows(current.track.request) else {
+      completion(nil)
+      return
     }
-    guard let player else { return }
-    let ok = play(player, channel: channel, volumeScale: volumeScale, rate: rate)
-    if ok {
-      let ms = (CACurrentMediaTime() - t0) * 1000.0
-      PetPerfLogger.shared.recordAudioStart(file: url.lastPathComponent, cached: wasCached, ms: ms, isDance: false)
+    current.scheduled = true
+    current.start = completion
+    let id = handle.id
+    backend.submit(.schedule(id, atHostTime: target) { [weak self] snapshot in
+      guard let self, let current = self.dance, current.handle.id == id, let reply = current.start else { return }
+      current.start = nil
+      guard let snapshot, snapshot.performanceID == current.track.request.performanceID,
+            self.policy.allows(current.track.request), !current.track.clock.isCancelled else {
+        self.discard(current, reason: .unavailable)
+        reply(nil)
+        return
+      }
+      reply(snapshot)
+    })
+  }
+
+  private func discard(_ current: Reservation, reason: DancePreparation) {
+    dance = nil
+    current.handle.cancel()
+    let preparation = current.preparation
+    let start = current.start
+    current.preparation = nil
+    current.start = nil
+    // The caller may immediately submit another performance. Finish the policy transaction first.
+    if preparation != nil || start != nil {
+      DispatchQueue.main.async {
+        preparation?(reason)
+        start?(nil)
+      }
     }
   }
 
   @discardableResult
-  private func play(_ player: AVAudioPlayer, channel: String, volumeScale: Float, rate: Float) -> Bool {
-    activeEntries.removeAll { !$0.player.isPlaying }
-    player.volume = max(0, min(1, volume * volumeScale))
-    if abs(rate - 1.0) > 0.005 {
-      player.enableRate = true
-      player.rate = max(0.5, min(2.0, rate))
+  func prepareAndStartDanceHandle(
+    url: URL, performanceID: UUID, ignoreContextSilence: Bool = false, looping: Bool = false,
+    diagnosticHighRateSampling: Bool = false, ownerActivationID: UUID? = nil,
+    completion: @escaping AudioStartReply = { _ in }
+  ) -> AudioPlaybackHandle? {
+    prepareDanceAsync(
+      url: url, performanceID: performanceID, ignoreContextSilence: ignoreContextSilence, looping: looping,
+      diagnosticHighRateSampling: diagnosticHighRateSampling, ownerActivationID: ownerActivationID
+    ) { [weak self] decision in
+      guard let self, case .ready(let handle) = decision else { completion(nil); return }
+      self.scheduleDance(handle, completion: completion)
     }
-    player.prepareToPlay()
-    guard player.play() else { return false }
-    activeEntries.append(ActiveEntry(channel: channel, player: player))
-    return true
   }
 
-  public func stop(channel: String) {
-    for entry in activeEntries where entry.channel == channel {
-      entry.player.stop()
-    }
-    activeEntries.removeAll { $0.channel == channel }
+  func startDance(url: URL, ignoreContextSilence: Bool = false, looping: Bool = false) -> AudioPlaybackHandle? {
+    prepareAndStartDanceHandle(url: url, performanceID: UUID(), ignoreContextSilence: ignoreContextSilence, looping: looping)
+      .map(AudioPlaybackHandle.init(holdingFirstFrameOf:))
   }
 
-  public func stopAll() {
-    dancePlayer?.stop()
-    currentDanceIgnoresContextSilence = false
-    for entry in activeEntries {
-      entry.player.stop()
+  // MARK: Telemetry
+
+  @MainActor
+  private final class DispatchTiming {
+    let created = CACurrentMediaTime()
+    var enqueued: TimeInterval = 0
+    var returned: TimeInterval = 0
+  }
+
+  private func dispatch(
+    _ request: AudioRequest, isDance: Bool,
+    command: (@escaping AudioBackendReply) -> AudioBackendCommand,
+    apply: @escaping @MainActor @Sendable (AudioBackendResult) -> Bool
+  ) {
+    let timing = DispatchTiming()
+    let message = command { [logger] result in
+      let received = CACurrentMediaTime()
+      let applied = apply(result)
+      let finished = CACurrentMediaTime()
+      logger.recordAudioDispatch(
+        file: request.asset.url.lastPathComponent, channel: request.channel, isDance: isDance,
+        mainDispatchMs: (timing.returned - timing.created) * 1000,
+        backendPrepareMs: (result.completed - result.started) * 1000,
+        cached: result.cached, succeeded: result.succeeded && applied
+      )
+      logger.recordAsyncStageTimestamps(
+        kind: isDance ? "audio.prepare" : "audio.play", id: request.id,
+        requestCreated: timing.created, queueEnqueued: timing.enqueued, executionStarted: result.started,
+        completed: result.completed, mainReceived: received, applied: finished, discarded: !applied
+      )
     }
-    activeEntries.removeAll()
+    timing.enqueued = CACurrentMediaTime()
+    backend.submit(message)
+    timing.returned = CACurrentMediaTime()
   }
 }

@@ -4,7 +4,7 @@ import ServiceManagement
 import SettingsDomain
 
 /// Native macOS Global HotKey registry using Carbon `RegisterEventHotKey`
-/// (`pet-core-blueprint.md` §4.5 — requires ZERO Accessibility permission!).
+/// (requires ZERO Accessibility permission!).
 @MainActor
 public final class GlobalHotKeyCenter {
   public private(set) var activeSpec: GlobalHotKeySpec = .disabled

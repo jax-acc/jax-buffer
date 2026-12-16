@@ -1,10 +1,10 @@
 import Cocoa
 import OSLog
 
-/// macOS power, sleep/lock, and multi-display lifecycle guardian (`pet-core-blueprint.md` §4.5):
+/// macOS power, sleep/lock, and multi-display lifecycle guardian:
 /// - Automatically suspends rendering & telemetry timers on Mac sleep, display sleep, or screen lock (0% idle wakeups).
 /// - Resumes smoothly on wake / unlock.
-/// - Clamps off-screen floating pet panels & Buffer panels back inside valid displays on monitor hot-plug/unplug.
+/// - Clamps off-screen floating pet and workspace panels back inside valid displays on monitor hot-plug/unplug.
 @MainActor
 public final class SystemLifecycleGuard {
   private let logger = Logger(subsystem: "top.jaxcn.buffer", category: "SystemLifecycleGuard")
@@ -16,6 +16,7 @@ public final class SystemLifecycleGuard {
 
   public var onSuspendRequested: (@MainActor (_ reason: String) -> Void)?
   public var onResumeRequested: (@MainActor (_ reason: String) -> Void)?
+  var onScreenSaverChanged: ((Bool) -> Void)?
   public var onScreenParametersChanged: (@MainActor () -> Void)?
 
   private var workspaceObservers: [NSObjectProtocol] = []
@@ -55,6 +56,13 @@ public final class SystemLifecycleGuard {
     }
 
     let distCenter = DistributedNotificationCenter.default()
+    for (name, active) in [("com.apple.screensaver.didstart", true), ("com.apple.screensaver.didstop", false)] {
+      distributedObservers.append(distCenter.addObserver(
+        forName: Notification.Name(name), object: nil, queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor [weak self] in self?.onScreenSaverChanged?(active) }
+      })
+    }
     distributedObservers.append(
       distCenter.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
         Task { @MainActor [weak self] in

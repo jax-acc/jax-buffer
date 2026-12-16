@@ -54,8 +54,6 @@ public struct ScheduledRule: Sendable, Identifiable, Equatable {
 @MainActor
 @Observable
 public final class PetSchedulerService: SignalProducer {
-  public static let reminderDueGentleSignalKind = "schedule.reminder.due.gentle"
-  public static let reminderDueStrictSignalKind = "schedule.reminder.due.strict"
 
   public let producerId = "core.scheduler"
   public private(set) var tickRevision: Int = 0
@@ -335,9 +333,7 @@ public final class PetSchedulerService: SignalProducer {
                            due: Date = Date(), missedDuringSleep: Bool = false) {
     onRuleDue?(rule, due, missedDuringSleep, isManualTest)
     let effectiveUrgency = isManualTest ? "strict" : rule.urgency
-    let kind = (effectiveUrgency == "strict")
-      ? Self.reminderDueStrictSignalKind
-      : Self.reminderDueGentleSignalKind
+    let kind = Self.dueSignalKind(strict: effectiveUrgency == "strict")
     let signal = PetSignal(
       kind: kind,
       source: .capabilityModule,
@@ -352,7 +348,7 @@ public final class PetSchedulerService: SignalProducer {
         "urgency": .string(effectiveUrgency),
         "isManualTest": .bool(isManualTest),
       ],
-      dedupeKey: "reminder:\(rule.id)",
+      dedupeKey: Self.dueSignalKey(for: rule),
       ttlMs: rule.ttlMs
     )
     sink?(signal)

@@ -12,7 +12,7 @@
 
 | 安装包文件名 | 适用机型 | 系统要求 |
 | --- | --- | --- |
-| `JaxBuffer-v2.0.0-macos-universal.dmg` | **Apple Silicon（M1–M4）与 Intel Mac 通用** | macOS 14.0 (Sonoma) 及以上 |
+| `JaxBuffer-v2.1.0-macos-universal.dmg` | **Apple Silicon（M1–M4）与 Intel Mac 通用** | macOS 14.0 (Sonoma) 及以上 |
 
 1. **安装**：双击下载好的 `.dmg`，将 **`Jax Buffer.app`** 拖入右侧 **`Applications`（应用程序）** 文件夹，随后打开即可（顶部菜单栏会出现奶蛙图标）。
 2. **完整性校验（可选）**：下载同版本的 `SHA256SUMS.txt` 后，在终端执行：
@@ -28,7 +28,8 @@
 ## 核心特性
 
 ### 1. 60fps 2.5D 活体奶蛙桌宠（默认「搭话模式」）
-- **全套 60fps 透明独立帧动画与枢纽状态机**：支持顺滑待机眨眼、窗沿停靠托腮、犯困打盹、巡街散步、拎起拖拽弹性落地、防抽风交互反馈及 12 组经典网友神态姿态（托腮、挑衅、抱臂、功夫出拳、高踢腿等）自动衔接。
+- **全套 60fps 透明独立帧动画与分层性能引擎**：支持顺滑待机眨眼、窗沿停靠托腮、犯困打盹、巡街散步、拎起拖拽弹性落地、防抽风交互反馈及 12 组经典网友神态姿态（托腮、挑衅、抱臂、功夫出拳、高踢腿等）自动衔接；内置有界帧缓存、按需解码与内存压力自适应调度，安装包体积减半的同时保持无损透明通道与流畅 60fps。
+- **跨端共享资产与声明式目录底座**：运行时素材、JSON 清单、行为编排与 Schema 统一收敛于顶层 `assets/` 单一真源（支持 macOS 与后续 Windows 客户端直接复用），配备空间避让布局求解器，减少桌宠与常驻面板互相遮挡。
 - **7 支无损音画同步舞蹈**：48 kHz 双声道 Apple Lossless 原声驱动画面精确同步播放，动作与音频一体化调度，右键菜单或菜单栏可随时点舞。
 - **6 款风味零食投喂**：燕麦饼、热牛奶、活力果饮、跳跳糖、奶油糖与神秘辣椒，不同食物触发对应进食动画与后续连招反应。
 - **专注防打扰与模式切换**：支持「搭话」「安静陪伴」「打盹」三档模式，全屏演示/观影时自动静默守护。
@@ -44,7 +45,7 @@
 
 ## 从源码编译与测试
 
-前置要求：**macOS 14.0+**、**Xcode 16+ / Swift 6.0+**、**Python 3**（用于打包前资源校验）。
+前置要求：**macOS 14.0+**、**Xcode 16+ / Swift 6.0+**、**Python 3**（打包前校验仅使用标准库）。开发和测试可设置 `JAX_BUFFER_ASSETS_DIR` 指向完整资产目录。路径无效会直接报错。组装后的应用只使用包内资源。
 
 ```sh
 # 1. 校验内置与插件运行时资源清单（零缺图 / 零多余文件）
@@ -63,7 +64,7 @@ swift test
 ./scripts/run_dev_macos.sh --release --build-only
 ```
 
-> 如需构建 **Universal（arm64 + x86_64）Apple 公证版 DMG**，可参考 [scripts/release_macos.sh](scripts/release_macos.sh)（需本机钥匙串已安装 `Developer ID Application` 证书与 `xcrun notarytool` 凭据，脚本不含任何硬编码密钥；外部贡献者可用 `--dry-run` 跳过签名公证做本地打包测试）。
+> 如需构建 **Universal（arm64 + x86_64）Apple 公证版 DMG**，可参考 [scripts/release_macos.sh](scripts/release_macos.sh)（需本机钥匙串已安装 `Developer ID Application` 证书与 `xcrun notarytool` 凭据，脚本不含任何硬编码密钥；外部贡献者可用 `--dry-run` 执行双架构构建、临时签名和免挂载镜像校验，跳过 Developer ID 签名和公证）。
 
 ---
 
@@ -72,18 +73,19 @@ swift test
 ```text
 .
 ├── Package.swift                 # SwiftPM 工程入口（零第三方依赖）
+├── assets/                       # 跨端运行时清单、内置包、插件、图标及 Schema
 ├── Packages/PetCore/             # 纯逻辑桌宠内核（状态机、策略门控、认知/AI 适配契约、单测）
 ├── Sources/
 │   ├── BufferDomain/             # Buffer 暂存领域模型、持久化存储与附件仓库
 │   ├── SettingsDomain/           # 响应式设置中心（零密钥明文落盘）
 │   ├── PetScenarios/             # 场景编排与自动化验收夹具
-│   └── JaxBufferApp/             # macOS 原生宿主、Clay UI 组件库、插件模块与运行时资源包
+│   └── JaxBufferApp/             # macOS 原生宿主、Clay UI 组件库和插件模块
 ├── Tests/BufferDomainTests/      # 应用层与全链路集成测试
 └── scripts/                      # 资源校验、本地构建与正式公证打包脚本
 ```
 
 ### 分支说明
-- **`main` 分支**：最新 **V2 纯原生 Swift 开源版**（本 README 对应版本）。
+- **`main` 分支**：最新纯原生 Swift 开源版（当前 `v2.1.0`，含跨端共享 `assets/` 底座与性能优化架构）。
 - **`v1` 分支 / `v1.0.0` Tag**：初代发布归档（仅保留 V1 公开说明与历史 Releases 安装包）。
 
 ---

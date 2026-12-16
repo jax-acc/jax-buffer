@@ -390,6 +390,9 @@ public struct RegisteredPack: Sendable {
   public let layer: PackLayer
   public let manifest: CharacterPackManifest
   public let rootDirectory: URL?
+  // An in-memory pack may borrow another pack's media directory. It never declares
+  // the JSON catalogs found in that directory.
+  fileprivate var directoryBacked = false
 
   public init(layer: PackLayer, manifest: CharacterPackManifest, rootDirectory: URL? = nil) {
     self.layer = layer
@@ -407,7 +410,12 @@ public final class PackRegistry {
   private var pluginPacks: [String: RegisteredPack] = [:]
   private var directoryBackedPluginIds: Set<String> = []
   private var pluginPackRoots: [String: URL] = [:]
+  private var canonicalPluginPackRootPrefixes: [(moduleId: String, prefix: String)] = []
+  private var cachedPluginOwnerByPath: [String: String?] = [:]
   private var reloadIssues: [ManifestValidationIssue] = []
+  /// Set by the host before registering the distributed pack. External layers never supply it.
+  public var verifyBuiltinCatalog: CatalogLoader.IntegrityCheck?
+  public private(set) var catalog: DeclarativeCatalog?
 
   private var orderedPluginPacks: [RegisteredPack] {
     pluginPacks.keys.sorted().compactMap { pluginPacks[$0] }
@@ -420,6 +428,7 @@ public final class PackRegistry {
     guard outfitPreferences != preferences else { return }
     outfitPreferences = preferences
     refreshEffectiveForms()
+    refreshCatalog()
   }
 
   private func refreshEffectiveForms() {
@@ -496,14 +505,32 @@ public final class PackRegistry {
           !ManifestValidator.validate(manifest).contains(where: { $0.severity == .error }) else { return false }
     pluginPacks[moduleId] = RegisteredPack(layer: .pluginOverlay, manifest: manifest, rootDirectory: rootDirectory)
     pluginPackRoots[moduleId] = rootDirectory
+    rebuildCanonicalPluginPackRootPrefixes()
     return true
   }
 
   public func unregisterPluginPack(moduleId: String) {
     guard pluginPacks.removeValue(forKey: moduleId) != nil else { return }
     pluginPackRoots.removeValue(forKey: moduleId)
+    rebuildCanonicalPluginPackRootPrefixes()
     directoryBackedPluginIds.remove(moduleId)
     rebuildMergedState()
+  }
+
+  private func rebuildCanonicalPluginPackRootPrefixes() {
+    cachedPluginOwnerByPath.removeAll(keepingCapacity: true)
+    canonicalPluginPackRootPrefixes = pluginPackRoots.keys.sorted().compactMap { moduleId in
+      guard let root = pluginPackRoots[moduleId] else { return nil }
+      let canonical = PackPathSecurity.canonicalRootDirectory(root).path
+      let prefix = canonical.hasSuffix("/") ? canonical : canonical + "/"
+      return (moduleId: moduleId, prefix: prefix)
+    }
+  }
+
+  public var pluginPackRootEntries: [(moduleId: String, rootDirectory: URL)] {
+    pluginPackRoots.keys.sorted().compactMap { moduleId in
+      pluginPackRoots[moduleId].map { (moduleId: moduleId, rootDirectory: $0) }
+    }
   }
 
   public func isPluginPackMounted(moduleId: String) -> Bool {
@@ -535,7 +562,9 @@ public final class PackRegistry {
     for source in directorySources {
       do {
         if let manifest = try Self.loadManifestFromDirectory(source.url) {
-          loaded.append(RegisteredPack(layer: source.layer, manifest: manifest, rootDirectory: source.url))
+          var pack = RegisteredPack(layer: source.layer, manifest: manifest, rootDirectory: source.url)
+          pack.directoryBacked = true
+          loaded.append(pack)
         }
       } catch {
         issues.append(ManifestValidationIssue(
@@ -625,16 +654,8 @@ public final class PackRegistry {
   }
 
   private static func resolveVisualURL(named name: String, in directories: [URL]) -> URL? {
-    let candidates = [name, "images/\(name)", "\(name).png", "images/\(name).png"]
-    for dir in directories {
-      for rel in candidates {
-        if let safeURL = PackPathSecurity.resolveSafeURL(relativePath: rel, inside: dir),
-           (try? safeURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-          return safeURL
-        }
-      }
-    }
-    return nil
+    let canonicalDirs = directories.map(PackPathSecurity.canonicalRootDirectory)
+    return PackPathSecurity.resolveRegularVisualFile(named: name, inCanonicalDirectories: canonicalDirs)
   }
 
   public func resolveAudioURL(forKey key: String) -> URL? {
@@ -654,12 +675,18 @@ public final class PackRegistry {
   }
 
   public func pluginAudioOwner(for url: URL) -> String? {
-    guard url.isFileURL else { return nil }
-    let path = url.standardizedFileURL.resolvingSymlinksInPath().path
-    return pluginPackRoots.keys.sorted().first { moduleId in
-      guard let root = pluginPackRoots[moduleId] else { return false }
-      return path.hasPrefix(root.standardizedFileURL.resolvingSymlinksInPath().path + "/")
+    guard url.isFileURL, !canonicalPluginPackRootPrefixes.isEmpty else { return nil }
+    let rawPath = url.path
+    if let cached = cachedPluginOwnerByPath[rawPath] {
+      return cached
     }
+    let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+    let owner = canonicalPluginPackRootPrefixes.first { path.hasPrefix($0.prefix) }?.moduleId
+    if cachedPluginOwnerByPath.count >= 512 {
+      cachedPluginOwnerByPath.removeAll(keepingCapacity: true)
+    }
+    cachedPluginOwnerByPath[rawPath] = owner
+    return owner
   }
 
   /// Resolves a declarative pose-to-pose transition rule:
@@ -840,6 +867,7 @@ public final class PackRegistry {
   }
 
   private func rebuildMergedState() {
+    catalogPacks.removeAll(keepingCapacity: true)
     var allIssues = reloadIssues
     var mergedForms: [String: FormManifest] = [:]
     var mergedAttachments: [String: AttachmentItemSpec] = [:]
@@ -861,6 +889,7 @@ public final class PackRegistry {
         // Isolate invalid pack so valid lower layers keep running safely!
         continue
       }
+      catalogPacks.append((owner, item))
 
       for (formId, incomingForm) in item.manifest.forms {
         if let existing = mergedForms[formId] {
@@ -900,6 +929,68 @@ public final class PackRegistry {
     self.progressionGraph = mergedProgression
     self.defaultPolicy = mergedPolicy
     self.validationIssues = allIssues
+    refreshCatalog()
+  }
+
+  private var catalogPacks: [(owner: String?, pack: RegisteredPack)] = []
+
+  private func refreshCatalog() {
+    guard let source = catalogPacks.first(where: {
+      $0.pack.directoryBacked && $0.pack.layer == .builtIn && $0.pack.manifest.packId == "builtin.default_naiwa"
+    })?.pack, let builtin = source.rootDirectory, let form = source.manifest.forms["adult_naiwa"] else {
+      catalog = nil
+      return
+    }
+    do {
+      guard let base = try CatalogLoader.readLayer(at: builtin, layer: .builtIn, owner: "builtin.default_naiwa",
+                                                   verify: verifyBuiltinCatalog) else {
+        throw CatalogError("No built-in catalog")
+      }
+      try CatalogValidator.validateBuiltin(base, form: form)
+      var layers: [CatalogLayer] = []
+      var issues: [String] = []
+      var pluginIDs = Set<String>()
+      var declaredRecipes: [String: PerformanceRecipe] = [:]
+      for (module, pack) in catalogPacks {
+        if pack.layer == .pluginOverlay {
+          guard let module else { continue }
+          pluginIDs.formUnion(pluginOwnedIntentIds(moduleId: module, forFormId: "adult_naiwa"))
+          guard directoryBackedPluginIds.contains(module) else { continue }
+        } else if !pack.directoryBacked {
+          continue
+        }
+        if let form = pack.manifest.forms["adult_naiwa"] {
+          let choice = outfitPreferences[form.formId] ?? form.defaultOutfitId
+          let selected = choice.flatMap { form.outfits[$0] } ?? form
+          declaredRecipes.merge(selected.intents) { _, new in new }
+        }
+        guard pack.layer != .builtIn else { continue }
+        guard let directory = pack.rootDirectory else { continue }
+        let owner = module ?? pack.manifest.packId
+        do {
+          if let layer = try CatalogLoader.readLayer(at: directory, layer: pack.layer, owner: owner) {
+            layers.append(layer)
+          }
+        } catch {
+          issues.append("Ignored \(owner): \(error)")
+        }
+      }
+      // Validate declared media against their declaring packs. In-memory media substitutions
+      // still go through live per-intent availability checks. Frame-indexed choreography must
+      // additionally match the clip on the currently selected form, including in-memory clips.
+      let live = forms["adult_naiwa"]?.intents ?? [:]
+      let recipes = live.mapValues { recipe in
+        recipe.intentId.hasPrefix("pose.") ? recipe : declaredRecipes[recipe.intentId] ?? recipe
+      }
+      var snapshot = CatalogMerger.merge(builtin: base, overlays: layers,
+        recipes: recipes, audioKeys: Set(audioFiles.keys),
+        activePlugins: Set(pluginPacks.keys), pluginRecipeIDs: pluginIDs)
+      snapshot.pluginTitles = snapshot.pluginTitles.filter { pluginIDs.contains($0.key) }
+      snapshot.diagnostics.append(contentsOf: issues)
+      catalog = snapshot
+    } catch {
+      catalog = .safeDefault(String(describing: error))
+    }
   }
 
   private static func mergeForm(base: FormManifest, override: FormManifest) -> FormManifest {

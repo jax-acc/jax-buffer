@@ -65,6 +65,7 @@ final class MiniGameCapabilityModule: PetCapabilityModule {
 
   private(set) var isActive = false
   private(set) var isViewVisible = false
+  @ObservationIgnored private var suspension = CapabilitySuspension()
   private(set) var isSuspended = false
   private(set) var difficulty: CryingNaiwaDifficulty = .classic
   private(set) var canvasSize: CryingNaiwaCanvasSize = .standard
@@ -153,6 +154,8 @@ final class MiniGameCapabilityModule: PetCapabilityModule {
     isActive = false
     disabledHintCache = (false, nil)
     setViewVisible(false)
+    suspension = CapabilitySuspension()
+    isSuspended = false
     runtimeContext?.onRequestMiniGameCanvasSize?(nil)
     pauseClock(at: CACurrentMediaTime())
     syncArbitration()
@@ -710,5 +713,19 @@ final class MiniGameCapabilityModule: PetCapabilityModule {
     } catch {
       context.onShowToast?("寻蛙记录暂时无法保存")
     }
+  }
+}
+
+extension MiniGameCapabilityModule: WindowPresentationCapability, SystemLifecycleObservingCapability {
+  var windowRoute: String { PetHubRouteId.miniGameHub }
+  var routeAlias: String { "game" }
+  var windowLayout: CapabilityWindowLayout { .canvas }
+  var supportsDesktopQuickAdd: Bool { false }
+  var acceptsExternalDrop: Bool { false }
+
+  func windowPresentationChanged(visible: Bool, frame: NSRect?) { setViewVisible(visible) }
+
+  func handleLifecycle(_ event: CapabilityLifecycleEvent) {
+    if let paused = suspension.update(event), event != .willUnload { setSuspended(paused) }
   }
 }

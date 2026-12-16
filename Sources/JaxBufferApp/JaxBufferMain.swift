@@ -32,6 +32,28 @@ struct JaxBufferMain {
       exit(0)
     }
 
+    do {
+      let assets = try AssetRootLocator.current.get()
+      for issue in assets.catalog.diagnostics {
+        FileHandle.standardError.write(Data("Jax Buffer catalog: \(issue)\n".utf8))
+      }
+      if CommandLine.arguments.contains("--validate-runtime-assets") {
+        guard !assets.catalog.isFallback, assets.catalog.diagnostics.isEmpty else { exit(EXIT_FAILURE) }
+        let registry = PackRegistry()
+        registry.verifyBuiltinCatalog = assets.verifyCatalog
+        registry.registerPackDirectory(assets.builtInPack, layer: .builtIn)
+        guard registry.forms["adult_naiwa"] != nil, registry.validationIssues.isEmpty else {
+          print("[ASSETS] Invalid built-in pack: \(registry.validationIssues)")
+          exit(EXIT_FAILURE)
+        }
+        print("[ASSETS] Verified \(assets.root.path)")
+        return
+      }
+    } catch {
+      FileHandle.standardError.write(Data("Jax Buffer assets: \(error.localizedDescription)\n".utf8))
+      exit(EXIT_FAILURE)
+    }
+
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate

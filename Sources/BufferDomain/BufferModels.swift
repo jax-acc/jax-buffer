@@ -40,6 +40,68 @@ public enum ItemLifecycle: String, Sendable, Codable, Equatable {
   case sent
 }
 
+public enum BufferSwallowCommitResult: Sendable, Equatable {
+  case committed(itemIds: [String])
+  case noChange
+  case persistenceFailed
+}
+
+public enum BufferRestoreResult: Sendable, Equatable {
+  case restored(BufferItem)
+  case noFreshItem
+  case notFound
+  case persistenceFailed
+
+  var restoredItem: BufferItem? {
+    guard case .restored(let item) = self else { return nil }
+    return item
+  }
+}
+
+public enum BufferFileDeliveryOutcome: Sendable, Equatable {
+  case notApplicable
+  case pending
+  case delivered
+  case failed
+  case cancelled
+}
+
+public enum BufferTrailingTextOutcome: Sendable, Equatable {
+  case notApplicable
+  case pending
+  case autoPasteDispatched
+  case copiedToClipboardFallback
+  case cancelled
+}
+
+public enum BufferLocalCommitOutcome: Sendable, Equatable {
+  case notAttempted
+  case notFound
+  case staleAttempt
+  case committed
+  case persistenceFailed
+}
+
+/// Keep the external receipt even if local accounting fails. Only a committed
+/// local change can authorize a swallow animation.
+public struct BufferDeliveryCommitResult: Sendable, Equatable {
+  public let itemId: String
+  public let fileDeliveryOutcome: BufferFileDeliveryOutcome
+  public let trailingTextOutcome: BufferTrailingTextOutcome
+  public let localCommitOutcome: BufferLocalCommitOutcome
+  public let autoSwallowed: Bool
+  public let pendingLocalRecovery: Bool
+}
+
+/// A host can check this ticket along with the target and focus before dispatching
+/// delayed text, then present the same ticket when recording the result.
+public struct BufferDeliveryAttempt: Sendable, Equatable {
+  public let itemId: String
+  public let attemptID: UUID
+  public let itemRevision: Int64
+  public let activationID: UUID
+}
+
 public struct BufferItem: Sendable, Codable, Equatable, Identifiable {
   public static let bellyBucketId = "trash"
 

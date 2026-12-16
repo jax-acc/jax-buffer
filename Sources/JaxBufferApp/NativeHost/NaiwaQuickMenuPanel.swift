@@ -5,44 +5,8 @@ import PetCore
 import QuartzCore
 import SwiftUI
 
-/// Persisted snapshot of the right-click Quick Card's last visual state across close/reopen & app restarts.
-public struct NaiwaQuickMenuPersistedState: Equatable, Sendable, Codable {
-  public var lastLensRaw: String
-  public var lastFlyoutTargetRaw: String?
-  public var lastBufferFlyoutMode: String
-  public var lastOriginX: Double?
-  public var lastOriginY: Double?
-
-  public init(
-    lastLensRaw: String = NaiwaQuickMenuLens.interact.rawValue,
-    lastFlyoutTargetRaw: String? = nil,
-    lastBufferFlyoutMode: String = "workbench",
-    lastOriginX: Double? = nil,
-    lastOriginY: Double? = nil
-  ) {
-    self.lastLensRaw = lastLensRaw
-    self.lastFlyoutTargetRaw = lastFlyoutTargetRaw
-    self.lastBufferFlyoutMode = lastBufferFlyoutMode
-    self.lastOriginX = lastOriginX
-    self.lastOriginY = lastOriginY
-  }
-
-  public var lastLens: NaiwaQuickMenuLens {
-    NaiwaQuickMenuLens(rawValue: lastLensRaw) ?? .interact
-  }
-
-  public var lastFlyoutTarget: NaiwaQuickFlyoutTarget? {
-    lastFlyoutTargetRaw.flatMap(NaiwaQuickFlyoutTarget.init(serializedKey:))
-  }
-
-  public var lastOrigin: NSPoint? {
-    guard let x = lastOriginX, let y = lastOriginY, x.isFinite, y.isFinite else { return nil }
-    return NSPoint(x: x, y: y)
-  }
-}
-
 /// Lightweight `UserDefaults`-backed store remembering the Quick Card's last lens, Level-2 flyout,
-/// Buffer Charge sub-mode, and dragged screen origin (injectable `UserDefaults` for isolated XCTests).
+/// sub-mode and dragged screen origin.
 @MainActor
 public final class NaiwaQuickMenuStateStore {
   public static let shared = NaiwaQuickMenuStateStore()
@@ -78,10 +42,15 @@ public final class NaiwaQuickMenuStateStore {
     persist()
   }
 
-  public func saveBufferFlyoutMode(_ mode: String) {
-    let normalized = (mode == "belly") ? "belly" : "workbench"
-    guard state.lastBufferFlyoutMode != normalized else { return }
-    state.lastBufferFlyoutMode = normalized
+  func updateState(_ change: (inout NaiwaQuickMenuPersistedState) -> Void) {
+    let previous = state
+    change(&state)
+    if state != previous { persist() }
+  }
+
+  public func savePreferredSide(_ side: NaiwaQuickFlyoutSide) {
+    guard state.preferredSide != side else { return }
+    state.preferredSideRaw = side == .left ? "left" : "right"
     persist()
   }
 
@@ -116,7 +85,7 @@ public final class NaiwaQuickMenuViewModel {
   public var selectedMode: InitiativeLevel
   public var isCompanionModeExpanded: Bool
   public var audioEnabled: Bool
-  public var showsAIChatInput: Bool
+  public var showsCommandInput: Bool
   public var pluginSurfaces: [CapabilityQuickSurfaceDescriptor]
   public var pluginToggleItems: [NaiwaQuickPluginToggleItem]
   @ObservationIgnored public var actions: NaiwaQuickMenuActions
@@ -128,7 +97,7 @@ public final class NaiwaQuickMenuViewModel {
     self.selectedMode = snapshot.initiativeLevel == .custom ? .balanced : snapshot.initiativeLevel
     self.isCompanionModeExpanded = snapshot.initiallyExpandCompanionMode
     self.audioEnabled = snapshot.audioEnabled
-    self.showsAIChatInput = snapshot.showsAIChatInput
+    self.showsCommandInput = snapshot.showsCommandInput
     self.pluginSurfaces = actions.pluginSurfacesProvider()
     self.pluginToggleItems = actions.pluginToggleItemsProvider()
     self.actions = actions
@@ -140,25 +109,30 @@ public final class NaiwaQuickMenuViewModel {
     lensOverride: NaiwaQuickMenuLens? = nil
   ) {
     self.actions = nextActions
-    self.snapshot = next
-    self.activeLens = lensOverride ?? next.initialLens
-    self.selectedMode = next.initiativeLevel == .custom ? .balanced : next.initiativeLevel
-    self.isCompanionModeExpanded = next.initiallyExpandCompanionMode
-    self.audioEnabled = next.audioEnabled
-    self.showsAIChatInput = nextActions.isAIChatReadyProvider() || next.showsAIChatInput
-    self.pluginSurfaces = nextActions.pluginSurfacesProvider()
-    self.pluginToggleItems = nextActions.pluginToggleItemsProvider()
+    if snapshot != next { snapshot = next }
+    let lens = lensOverride ?? next.initialLens
+    if activeLens != lens { activeLens = lens }
+    let mode = next.initiativeLevel == .custom ? .balanced : next.initiativeLevel
+    if selectedMode != mode { selectedMode = mode }
+    if isCompanionModeExpanded != next.initiallyExpandCompanionMode {
+      isCompanionModeExpanded = next.initiallyExpandCompanionMode
+    }
+    if audioEnabled != next.audioEnabled { audioEnabled = next.audioEnabled }
+    let ready = nextActions.isCommandInputReady() || next.showsCommandInput
+    if showsCommandInput != ready { showsCommandInput = ready }
+    // Surfaces carry live handlers, so always refresh non-empty descriptors.
+    let surfaces = nextActions.pluginSurfacesProvider()
+    if !pluginSurfaces.isEmpty || !surfaces.isEmpty { pluginSurfaces = surfaces }
+    let toggles = nextActions.pluginToggleItemsProvider()
+    if pluginToggleItems != toggles { pluginToggleItems = toggles }
   }
 
   public func refreshPluginsLive() {
     pluginSurfaces = actions.pluginSurfacesProvider()
     pluginToggleItems = actions.pluginToggleItemsProvider()
-    showsAIChatInput = actions.isAIChatReadyProvider()
+    showsCommandInput = actions.isCommandInputReady()
   }
 
-  public var isBufferModuleEnabledInSurface: Bool {
-    pluginSurfaces.contains { $0.moduleId == CapabilityModuleId.bufferCharge }
-  }
 }
 
 /// Active lens inside the fixed-height Right-Click Quick Card.
@@ -199,158 +173,6 @@ public struct NaiwaQuickPerformanceOption: Identifiable, Equatable, Sendable {
   public init(id: String, title: String) {
     self.id = id
     self.title = title
-  }
-}
-
-/// Snapshot of live companion context fed into the lightweight right-click Quick Card.
-public struct NaiwaQuickMenuSnapshot: Equatable, Sendable {
-  public var emotionLabel: String
-  public var innerMonologue: String
-  public var isPerchedOnWindow: Bool
-  public var initiativeLevel: InitiativeLevel
-  public var feedingEnabled: Bool
-  public var audioEnabled: Bool
-  public var isDark: Bool
-  /// Strictly `true` ONLY when the pluggable `AI 对话` module is enabled AND configured with a ready model.
-  public var showsAIChatInput: Bool
-  public var isPlayingMusicDance: Bool
-  public var activeCravingSnack: SnackKind?
-  public var activeCravingLine: String?
-  public var playableDances: [NaiwaQuickPerformanceOption]
-  public var playableExpansionPoses: [NaiwaQuickPerformanceOption]
-  public var hasWaterPerformance: Bool
-  public var hasPluginHighlightDot: Bool
-  public var initialLens: NaiwaQuickMenuLens
-  public var initiallyExpandCompanionMode: Bool
-  public var initialFlyoutTarget: NaiwaQuickFlyoutTarget?
-
-  public init(
-    emotionLabel: String,
-    innerMonologue: String,
-    isPerchedOnWindow: Bool,
-    initiativeLevel: InitiativeLevel,
-    feedingEnabled: Bool,
-    audioEnabled: Bool = true,
-    isDark: Bool,
-    showsAIChatInput: Bool = false,
-    isPlayingMusicDance: Bool = false,
-    activeCravingSnack: SnackKind? = nil,
-    activeCravingLine: String? = nil,
-    playableDances: [NaiwaQuickPerformanceOption] = [],
-    playableExpansionPoses: [NaiwaQuickPerformanceOption] = [],
-    hasWaterPerformance: Bool = true,
-    hasPluginHighlightDot: Bool = false,
-    initialLens: NaiwaQuickMenuLens = .interact,
-    initiallyExpandCompanionMode: Bool = false,
-    initialFlyoutTarget: NaiwaQuickFlyoutTarget? = nil
-  ) {
-    self.emotionLabel = emotionLabel
-    self.innerMonologue = innerMonologue
-    self.isPerchedOnWindow = isPerchedOnWindow
-    self.initiativeLevel = initiativeLevel
-    self.feedingEnabled = feedingEnabled
-    self.audioEnabled = audioEnabled
-    self.isDark = isDark
-    self.showsAIChatInput = showsAIChatInput
-    self.isPlayingMusicDance = isPlayingMusicDance
-    self.activeCravingSnack = activeCravingSnack
-    self.activeCravingLine = activeCravingLine
-    self.playableDances = playableDances
-    self.playableExpansionPoses = playableExpansionPoses
-    self.hasWaterPerformance = hasWaterPerformance
-    self.hasPluginHighlightDot = hasPluginHighlightDot
-    self.initialLens = initialLens
-    self.initiallyExpandCompanionMode = initiallyExpandCompanionMode
-    self.initialFlyoutTarget = initialFlyoutTarget
-  }
-}
-
-/// Callback handlers wired by `AppDelegate` so `NaiwaQuickMenuPanel` stays decoupled and pure UI.
-@MainActor
-public struct NaiwaQuickMenuActions {
-  public var onSendQuickChat: (String) -> Void
-  public var onFeedSnack: (SnackKind) -> Void
-  public var onJumpNearMouse: () -> Void
-  public var onToggleWindowPerch: () -> Void
-  public var onSelectCompanionMode: (InitiativeLevel) -> Void
-  public var onToggleAudio: () -> Void
-  public var onOpenCompanionWindow: () -> Void
-  public var onHidePet: () -> Void
-  public var onDismiss: () -> Void
-  public var onTriggerPerformance: (String) -> Void
-  public var onTriggerRandomPerformance: () -> Void
-  public var onStopPerformance: () -> Void
-  public var onTogglePluginModule: (String, Bool) -> Void
-  public var onOpenPluginRoute: (String) -> Void
-  public var pluginSurfacesProvider: () -> [CapabilityQuickSurfaceDescriptor]
-  public var pluginToggleItemsProvider: () -> [NaiwaQuickPluginToggleItem]
-  public var pluginFlyoutViewProvider: (
-    String,
-    @escaping @MainActor () -> Void,
-    @escaping @MainActor () -> Void
-  ) -> AnyView?
-  public var isAIChatReadyProvider: () -> Bool
-  public var workspacePrefsProvider: () -> NaiwaQuickWorkspacePrefsSnapshot
-  public var onSelectTheme: (String) -> Void
-  public var onSelectPetScale: (Double) -> Void
-  public var onToggleFocusProtection: (Bool) -> Void
-  public var onSetAudioVolume: (Float) -> Void
-  public var onOpenWorkspaceTab: (String) -> Void
-
-  public init(
-    onSendQuickChat: @escaping (String) -> Void,
-    onFeedSnack: @escaping (SnackKind) -> Void,
-    onJumpNearMouse: @escaping () -> Void,
-    onToggleWindowPerch: @escaping () -> Void,
-    onSelectCompanionMode: @escaping (InitiativeLevel) -> Void,
-    onToggleAudio: @escaping () -> Void = {},
-    onOpenCompanionWindow: @escaping () -> Void,
-    onHidePet: @escaping () -> Void,
-    onDismiss: @escaping () -> Void,
-    onTriggerPerformance: @escaping (String) -> Void = { _ in },
-    onTriggerRandomPerformance: @escaping () -> Void = {},
-    onStopPerformance: @escaping () -> Void = {},
-    onTogglePluginModule: @escaping (String, Bool) -> Void = { _, _ in },
-    onOpenPluginRoute: @escaping (String) -> Void = { _ in },
-    pluginSurfacesProvider: @escaping () -> [CapabilityQuickSurfaceDescriptor] = { [] },
-    pluginToggleItemsProvider: @escaping () -> [NaiwaQuickPluginToggleItem] = { [] },
-    pluginFlyoutViewProvider: @escaping (
-      String,
-      @escaping @MainActor () -> Void,
-      @escaping @MainActor () -> Void
-    ) -> AnyView? = { _, _, _ in nil },
-    isAIChatReadyProvider: @escaping () -> Bool = { false },
-    workspacePrefsProvider: @escaping () -> NaiwaQuickWorkspacePrefsSnapshot = { .init() },
-    onSelectTheme: @escaping (String) -> Void = { _ in },
-    onSelectPetScale: @escaping (Double) -> Void = { _ in },
-    onToggleFocusProtection: @escaping (Bool) -> Void = { _ in },
-    onSetAudioVolume: @escaping (Float) -> Void = { _ in },
-    onOpenWorkspaceTab: @escaping (String) -> Void = { _ in }
-  ) {
-    self.onSendQuickChat = onSendQuickChat
-    self.onFeedSnack = onFeedSnack
-    self.onJumpNearMouse = onJumpNearMouse
-    self.onToggleWindowPerch = onToggleWindowPerch
-    self.onSelectCompanionMode = onSelectCompanionMode
-    self.onToggleAudio = onToggleAudio
-    self.onOpenCompanionWindow = onOpenCompanionWindow
-    self.onHidePet = onHidePet
-    self.onDismiss = onDismiss
-    self.onTriggerPerformance = onTriggerPerformance
-    self.onTriggerRandomPerformance = onTriggerRandomPerformance
-    self.onStopPerformance = onStopPerformance
-    self.onTogglePluginModule = onTogglePluginModule
-    self.onOpenPluginRoute = onOpenPluginRoute
-    self.pluginSurfacesProvider = pluginSurfacesProvider
-    self.pluginToggleItemsProvider = pluginToggleItemsProvider
-    self.pluginFlyoutViewProvider = pluginFlyoutViewProvider
-    self.isAIChatReadyProvider = isAIChatReadyProvider
-    self.workspacePrefsProvider = workspacePrefsProvider
-    self.onSelectTheme = onSelectTheme
-    self.onSelectPetScale = onSelectPetScale
-    self.onToggleFocusProtection = onToggleFocusProtection
-    self.onSetAudioVolume = onSetAudioVolume
-    self.onOpenWorkspaceTab = onOpenWorkspaceTab
   }
 }
 
@@ -403,13 +225,31 @@ public final class NaiwaQuickMenuPanel: NSPanel {
   private var hostingView: InstrumentedMenuHostingView<NaiwaQuickMenuRootView>?
   public var hostingViewObjectIdForTesting: ObjectIdentifier? { hostingView.map(ObjectIdentifier.init) }
   public private(set) var viewModel: NaiwaQuickMenuViewModel?
-  private var secondaryPanel: NaiwaQuickSecondaryPanel?
+  private(set) var secondaryPanel: NaiwaQuickSecondaryPanel?
   public private(set) var flyoutCoordinator = NaiwaQuickFlyoutCoordinator()
-  private var preferredFlyoutSide: NaiwaQuickFlyoutSide = .right
+  private(set) var preferredOrigin: NSPoint?
+  private(set) var preferredSide: NaiwaQuickFlyoutSide = .right
+  private(set) var preferredPinnedFlyoutTarget: NaiwaQuickFlyoutTarget?
+  private(set) var resolvedOrigin: NSPoint?
+  private(set) var resolvedSide: NaiwaQuickFlyoutSide?
+  private(set) var resolvedFlyoutTarget: NaiwaQuickFlyoutTarget?
+  private(set) var presentationGeneration: UInt64 = 0
+  private var anchorPetFrame: NSRect = .zero
+  private var resolvedPetFrame: NSRect?
+  private var resolvedSecondaryFrame: NSRect?
+  var ownWindowFramesProvider: () -> [NSRect] = { DesktopWindowGeometry.ownWindowFrames }
+  var visibleFramesProvider: () -> [NSRect] = { NSScreen.screens.map(\.visibleFrame) }
+  var queryVisibleWindows: @MainActor (
+    UInt64, @escaping @MainActor () -> UInt64?, @escaping @MainActor (WindowListQueryResult) -> Void
+  ) -> Void = MacOSWindowGeometrySensor.queryVisibleNormalWindowsAsync
+  var visiblePanelFrames: [NSRect] {
+    guard isVisible && !isMiniaturized else { return [] }
+    if let secondaryPanel, secondaryPanel.isVisible { return [frame, secondaryPanel.frame] }
+    return [frame]
+  }
   private var activeTheme: ThemeController?
   private var activeActions: NaiwaQuickMenuActions?
   private var lastPresentedAnimated: Bool = true
-  private var lastTrackedFrameForFlyoutSide: NSRect? = nil
   private var preservesStateOnCurrentSession: Bool = true
   private let pointerMoveThrottleLock = OSAllocatedUnfairLock<(time: CFTimeInterval, point: NSPoint)>(
     initialState: (0, .zero)
@@ -423,7 +263,7 @@ public final class NaiwaQuickMenuPanel: NSPanel {
       defer: false
     )
     isFloatingPanel = true
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 4)
+    level = WindowLayerRole.quickPanel.level
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
     backgroundColor = .clear
     isOpaque = false
@@ -431,26 +271,41 @@ public final class NaiwaQuickMenuPanel: NSPanel {
     hidesOnDeactivate = false
     isMovable = true
     isMovableByWindowBackground = false
+    NotificationCenter.default.addObserver(self, selector: #selector(reflowForScreenChange(_:)),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+  }
+
+  public override func sendEvent(_ event: NSEvent) {
+    DesktopPointerRouting.shared.panelEvent(event, in: self)
+    super.sendEvent(event)
+  }
+
+  public override func cancelOperation(_ sender: Any?) {
+    DesktopPointerRouting.shared.release(.cancel, from: self)
+    super.cancelOperation(sender)
+  }
+
+  public override func orderOut(_ sender: Any?) {
+    presentationGeneration &+= 1
+    DesktopPointerRouting.shared.release(.hide, from: self)
+    super.orderOut(sender)
   }
 
   public override var canBecomeKey: Bool { true }
   public override var canBecomeMain: Bool { false }
 
-  /// True whenever this persistent Quick Panel is visible AND exposing a Buffer Charge surface
-  /// (either Level-2 Buffer flyout visibly open, OR Level-1 Home quick-dock / Plugins lens while Buffer is active).
-  public var isBufferSurfaceVisible: Bool {
+  public func isSurfaceVisible(for moduleId: String) -> Bool {
     guard isVisible else { return false }
-    if isSecondaryPanelVisible && flyoutCoordinator.activeTarget == .pluginModule(CapabilityModuleId.bufferCharge) {
+    if isSecondaryPanelVisible && flyoutCoordinator.activeTarget == .pluginModule(moduleId) {
       return true
     }
-    guard let vm = viewModel, vm.isBufferModuleEnabledInSurface else { return false }
+    guard let vm = viewModel, vm.pluginSurfaces.contains(where: { $0.moduleId == moduleId }) else { return false }
     return vm.activeLens == .interact || vm.activeLens == .plugins
   }
 
-  /// Target screen coordinate for flying a spat card directly into the visible Quick Panel Buffer surface.
-  public var bufferDropDestinationScreenPoint: NSPoint? {
-    guard isBufferSurfaceVisible else { return nil }
-    if flyoutCoordinator.activeTarget == .pluginModule(CapabilityModuleId.bufferCharge),
+  public func destination(for moduleId: String) -> NSPoint? {
+    guard isSurfaceVisible(for: moduleId) else { return nil }
+    if flyoutCoordinator.activeTarget == .pluginModule(moduleId),
        let sec = secondaryPanel, sec.isVisible {
       let r = sec.visualScreenRect
       return NSPoint(x: r.midX, y: r.maxY - 120)
@@ -511,43 +366,27 @@ public final class NaiwaQuickMenuPanel: NSPanel {
     return NSRect(x: x, y: y, width: panelSize.width, height: panelSize.height)
   }
 
-  public func present(
-    snapshot: NaiwaQuickMenuSnapshot,
-    theme: ThemeController,
-    anchorPetFrame: NSRect,
-    actions: NaiwaQuickMenuActions,
-    animated: Bool = true,
-    preservePersistedState: Bool = false
-  ) {
-    let tOpenStart = CACurrentMediaTime()
+  /// Build and lay out the real tree while ordered out. No monitor, key-window
+  /// request, flyout activation, animation, or defaults write belongs here.
+  func prewarm(snapshot: NaiwaQuickMenuSnapshot, theme: ThemeController, actions: NaiwaQuickMenuActions) {
+    guard !isVisible, hostingView == nil else { return }
+    let (host, _) = prepareContent(snapshot: snapshot, theme: theme, actions: actions, lens: stateStore.state.lastLens)
+    host.layoutSubtreeIfNeeded()
+  }
+
+  private func prepareContent(
+    snapshot: NaiwaQuickMenuSnapshot, theme: ThemeController, actions: NaiwaQuickMenuActions,
+    lens restoredLens: NaiwaQuickMenuLens
+  ) -> (InstrumentedMenuHostingView<NaiwaQuickMenuRootView>, Bool) {
     let previousTheme = activeTheme
-    preservesStateOnCurrentSession = preservePersistedState
     activeTheme = theme
-    activeActions = actions
-    lastPresentedAnimated = animated
-
-    let restoredLens: NaiwaQuickMenuLens
-    let restoredFlyout: NaiwaQuickFlyoutTarget?
-    if preservePersistedState {
-      restoredLens = stateStore.state.lastLens
-      let savedFlyout = stateStore.state.lastFlyoutTarget
-      if case .pluginModule(let modId) = savedFlyout {
-        let stillEnabled = actions.pluginSurfacesProvider().contains { $0.moduleId == modId && $0.supportsQuickFlyout }
-        restoredFlyout = stillEnabled ? savedFlyout : nil
-      } else {
-        restoredFlyout = savedFlyout
-      }
-    } else {
-      restoredLens = snapshot.initialLens
-      restoredFlyout = snapshot.initialFlyoutTarget
-    }
-
     let coordinator = flyoutCoordinator
-    coordinator.suspendForPersistentHide()
     if previousTheme !== theme {
       secondaryPanel?.teardown(from: self)
       secondaryPanel = nil
+      flyoutCoordinator.resetMountedPages()
     }
+    coordinator.bindRegistry(CapabilityRegistry.registry(for: theme))
 
     let isWarmReuse: Bool
     let host: InstrumentedMenuHostingView<NaiwaQuickMenuRootView>
@@ -576,13 +415,16 @@ public final class NaiwaQuickMenuPanel: NSPanel {
           guard let dragEvent = event ?? NSApp.currentEvent else { return }
           guard Self.isPointInHeaderDragZone(dragEvent.locationInWindow) else { return }
           ClayHoverTooltipController.shared.hideAll()
+          let original = self.frame.origin
+          defer { DesktopPointerRouting.shared.release(.mouseUp, from: self) }
           if let hook = self.onHeaderDragForTesting {
             hook(dragEvent)
           } else {
             self.performDrag(with: dragEvent)
-            if self.preservesStateOnCurrentSession {
-              self.stateStore.saveOrigin(self.frame.origin)
-            }
+            guard original != self.frame.origin else { return }
+            self.preferredOrigin = self.frame.origin
+            if self.preservesStateOnCurrentSession { self.stateStore.saveOrigin(self.preferredOrigin) }
+            self.reflowForScreenChange()
           }
         },
         onDoubleClickBlank: { [weak self] in
@@ -604,27 +446,51 @@ public final class NaiwaQuickMenuPanel: NSPanel {
       appearance = desiredAppearance
     }
 
-    let allVisibleFrames = NSScreen.screens.map(\.visibleFrame)
-    let screen = NSScreen.screens.first(where: { $0.frame.intersects(anchorPetFrame) })
-      ?? NSScreen.main ?? NSScreen.screens.first
-    let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 875)
-    let targetFrame: NSRect
-    if preservePersistedState,
-       let savedOrigin = stateStore.state.lastOrigin,
-       let clamped = Self.clampedPersistedFrame(savedOrigin: savedOrigin, panelSize: Self.fixedPanelSize, visibleFrames: allVisibleFrames.isEmpty ? [vf] : allVisibleFrames) {
-      targetFrame = clamped
-    } else {
-      targetFrame = Self.anchoredFrame(panelSize: Self.fixedPanelSize, near: anchorPetFrame, visibleFrame: vf)
-    }
-    setFrame(targetFrame, display: false)
+    return (host, isWarmReuse)
+  }
 
-    // Prefer opening Level-2 to the right (matching all `›` chevrons) whenever screen room permits,
-    // flipping cleanly to the left only near the right screen edge.
-    let targetVF = NSScreen.screens.first(where: { $0.frame.intersects(targetFrame) })?.visibleFrame ?? vf
-    let primaryVisual = targetFrame.insetBy(dx: Self.shadowMargin, dy: Self.shadowMargin)
-    let fitsRight = (primaryVisual.maxX + NaiwaQuickFlyoutGeometry.visualGap + NaiwaQuickFlyoutGeometry.cardWidth <= targetVF.maxX - 10)
-    preferredFlyoutSide = fitsRight ? .right : .left
-    lastTrackedFrameForFlyoutSide = targetFrame
+  public func present(
+    snapshot: NaiwaQuickMenuSnapshot,
+    theme: ThemeController,
+    anchorPetFrame: NSRect,
+    actions: NaiwaQuickMenuActions,
+    animated: Bool = true,
+    preservePersistedState: Bool = false
+  ) {
+    let tOpenStart = CACurrentMediaTime()
+    presentationGeneration &+= 1
+    self.anchorPetFrame = anchorPetFrame
+    preservesStateOnCurrentSession = preservePersistedState
+    preferredOrigin = preservePersistedState ? stateStore.state.preferredOrigin : nil
+    preferredSide = preservePersistedState ? stateStore.state.preferredSide : .right
+    activeActions = actions
+    lastPresentedAnimated = animated
+
+    let restoredLens: NaiwaQuickMenuLens
+    let restoredFlyout: NaiwaQuickFlyoutTarget?
+    if preservePersistedState {
+      restoredLens = stateStore.state.lastLens
+      let savedFlyout = stateStore.state.preferredPinnedFlyoutTarget
+      if case .pluginModule(let modId) = savedFlyout {
+        let stillEnabled = actions.pluginSurfacesProvider().contains { $0.moduleId == modId && $0.supportsQuickFlyout }
+        restoredFlyout = stillEnabled ? savedFlyout : nil
+      } else {
+        restoredFlyout = savedFlyout
+      }
+    } else {
+      restoredLens = snapshot.initialLens
+      restoredFlyout = snapshot.initialFlyoutTarget
+    }
+
+    let coordinator = flyoutCoordinator
+    coordinator.close(notify: false)
+    preferredPinnedFlyoutTarget = restoredFlyout
+    guard resolvePlacement(target: restoredFlyout, pet: anchorPetFrame) else {
+      dismiss()
+      return
+    }
+    let (host, isWarmReuse) = prepareContent(snapshot: snapshot, theme: theme, actions: actions, lens: restoredLens)
+    secondaryPanel?.updateActions(actions)
 
     coordinator.primaryVisualRectProvider = { [weak self] in
       guard let self, self.isVisible else { return nil }
@@ -634,12 +500,13 @@ public final class NaiwaQuickMenuPanel: NSPanel {
       guard let sec = self?.secondaryPanel, sec.isVisible else { return nil }
       return sec.visualScreenRect
     }
+    coordinator.onPinnedTargetChanged = { [weak self] target in
+      guard let self, self.isVisible else { return }
+      self.preferredPinnedFlyoutTarget = target
+      if self.preservesStateOnCurrentSession { self.stateStore.saveFlyoutTarget(target) }
+    }
     coordinator.onTargetChanged = { [weak self] target in
-      guard let self else { return }
-      if self.preservesStateOnCurrentSession && self.isVisible {
-        self.stateStore.saveFlyoutTarget(target)
-      }
-      self.syncSecondaryPanel(target: target)
+      self?.syncSecondaryPanel(target: target)
     }
 
     if animated {
@@ -667,12 +534,9 @@ public final class NaiwaQuickMenuPanel: NSPanel {
       warmHit: isWarmReuse
     )
 
-    if let targetFlyout = restoredFlyout {
-      // Always force-notify on reopen so a warm coordinator whose `activeTarget` was preserved
-      // across persistent hide unconditionally re-attaches & displays `secondaryPanel` right away!
+    if let targetFlyout = resolvedFlyoutTarget {
       coordinator.openImmediately(targetFlyout, pinned: true, forceNotify: true)
     } else {
-      coordinator.close(notify: true)
       if secondaryPanel?.isVisible == true || secondaryPanel?.isShowingAttached == true {
         syncSecondaryPanel(target: nil)
       }
@@ -683,7 +547,7 @@ public final class NaiwaQuickMenuPanel: NSPanel {
 
   public var isSecondaryPanelVisible: Bool {
     guard let sec = secondaryPanel else { return false }
-    return (sec.isShowingAttached || sec.isVisible) && flyoutCoordinator.activeTarget != nil
+    return sec.isShowingAttached && resolvedFlyoutTarget != nil && flyoutCoordinator.activeTarget != nil
   }
 
   public func openFlyoutForTesting(_ target: NaiwaQuickFlyoutTarget) {
@@ -694,57 +558,112 @@ public final class NaiwaQuickMenuPanel: NSPanel {
     secondaryPanel?.flushLayoutForTesting()
   }
 
-  private func syncSecondaryPanel(target: NaiwaQuickFlyoutTarget?) {
-    guard let theme = activeTheme, let actions = activeActions else { return }
-    if target != nil {
-      // Only re-scan screens when Level-1 actually moved since our last placement!
-      if lastTrackedFrameForFlyoutSide != self.frame {
-        let screen = self.screen
-          ?? NSScreen.screens.first(where: { $0.frame.intersects(self.frame) })
-          ?? NSScreen.main ?? NSScreen.screens.first
-        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 875)
-        let primaryVisual = self.frame.insetBy(dx: Self.shadowMargin, dy: Self.shadowMargin)
-        let fitsRight = (primaryVisual.maxX + NaiwaQuickFlyoutGeometry.visualGap + NaiwaQuickFlyoutGeometry.cardWidth <= vf.maxX - 10)
-        preferredFlyoutSide = fitsRight ? .right : .left
-        lastTrackedFrameForFlyoutSide = self.frame
-      }
+  /// The solver works on whole windows, including their shadow margins. Resolve
+  /// against the original preference on every display change, never a previous clamp.
+  @discardableResult
+  private func resolvePlacement(target: NaiwaQuickFlyoutTarget?, pet: NSRect) -> Bool {
+    let frames = visibleFramesProvider()
+    let bounds = preferredOrigin.flatMap { point in frames.first { $0.contains(point) } }
+      ?? frames.first { $0.contains(NSPoint(x: pet.midX, y: pet.midY)) }
+      ?? frames.first ?? BufferWindowController.fallbackVisibleFrame
+    let primary = Self.fixedPanelSize
+    let secondary = NaiwaQuickFlyoutGeometry.fixedPanelSize
+    let placement = JointQuickPanelPlacementSolver.solve(
+      visibleFrame: CoreRect(bounds), petFrame: CoreRect(pet),
+      primarySize: CoreSize(width: primary.width, height: primary.height),
+      secondarySize: CoreSize(width: secondary.width, height: secondary.height),
+      preferredOrigin: preferredOrigin.map { CorePoint(x: $0.x, y: $0.y) },
+      preferredFlyoutTarget: target, preferredSide: preferredSide == .right ? .right : .left,
+      panelGap: NaiwaQuickFlyoutGeometry.visualGap
+    )
+    resolvedPetFrame = pet
+    resolvedOrigin = placement.resolvedOrigin.map { NSPoint(x: $0.x, y: $0.y) }
+    resolvedFlyoutTarget = placement.presentedFlyoutTarget
+    resolvedSecondaryFrame = placement.secondaryFrame.map { NSRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+    resolvedSide = nil
+    guard let resolvedOrigin else { return false }
+    let primaryFrame = NSRect(origin: resolvedOrigin, size: primary)
+    if frame != primaryFrame { setFrame(primaryFrame, display: false) }
+    if let secondary = resolvedSecondaryFrame {
+      resolvedSide = secondary.midX < primaryFrame.midX ? .left : .right
+    }
+    return true
+  }
 
-      let sec = secondaryPanel ?? NaiwaQuickSecondaryPanel()
-      secondaryPanel = sec
-      sec.attachAndShow(
-        beside: self,
-        preferredSide: preferredFlyoutSide,
-        coordinator: flyoutCoordinator,
-        theme: theme,
-        actions: actions,
-        animated: lastPresentedAnimated
-      )
-      installFlyoutMouseMoveMonitorsIfNeeded()
+  @objc func reflowForScreenChange(_ notification: Notification? = nil) {
+    guard isVisible else { return }
+    presentationGeneration &+= 1
+    let target = preferredPinnedFlyoutTarget ?? flyoutCoordinator.activeTarget
+    let pet = petScreenFrameProvider?() ?? anchorPetFrame
+    guard resolvePlacement(target: target, pet: pet) else { dismiss(); return }
+    if let target = resolvedFlyoutTarget {
+      flyoutCoordinator.openImmediately(target, pinned: preferredPinnedFlyoutTarget == target, forceNotify: true)
     } else {
-      removeFlyoutMouseMoveMonitors()
-      secondaryPanel?.hide(detachFrom: self, animated: lastPresentedAnimated)
+      collapseSecondary()
     }
   }
 
-  /// Closes the persistent panel while persisting its exact state (lens, open flyout, dragged position)
-  /// and keeping the warm SwiftUI `hostingView` alive for sub-millisecond reopen!
+  private func collapseSecondary() {
+    flyoutCoordinator.close(notify: false)
+    removeFlyoutMouseMoveMonitors()
+    secondaryPanel?.hide(detachFrom: self, animated: false)
+  }
+
+  private func syncSecondaryPanel(target: NaiwaQuickFlyoutTarget?) {
+    guard let theme = activeTheme, let actions = activeActions else { return }
+    guard let target else {
+      resolvedFlyoutTarget = nil
+      resolvedSecondaryFrame = nil
+      resolvedSide = nil
+      removeFlyoutMouseMoveMonitors()
+      secondaryPanel?.hide(detachFrom: self, animated: lastPresentedAnimated)
+      return
+    }
+    let pet = petScreenFrameProvider?() ?? anchorPetFrame
+    if resolvedSecondaryFrame == nil || resolvedOrigin != frame.origin || resolvedPetFrame != pet {
+      guard resolvePlacement(target: target, pet: pet) else { dismiss(); return }
+    }
+    guard let secondaryFrame = resolvedSecondaryFrame, let side = resolvedSide else {
+      collapseSecondary()
+      return
+    }
+    resolvedFlyoutTarget = target
+    if let sec = secondaryPanel, sec.isShowingAttached, sec.frame == secondaryFrame {
+      flyoutCoordinator.setResolvedSide(side)
+      sec.activate(target, coordinator: flyoutCoordinator, theme: theme, actions: actions)
+      return
+    }
+    let sec = secondaryPanel ?? NaiwaQuickSecondaryPanel()
+    secondaryPanel = sec
+    sec.attachAndShow(
+      beside: self, preferredSide: side, coordinator: flyoutCoordinator,
+      theme: theme, actions: actions, animated: lastPresentedAnimated, resolvedFrame: secondaryFrame
+    )
+    installFlyoutMouseMoveMonitorsIfNeeded()
+  }
+
+  /// Closing preserves the explicit pin and origin, even if the display forced
+  /// the flyout to collapse. Ordinary dismissal keeps both hosting trees alive.
   public func dismiss(forceTeardown: Bool = false) {
     ClayHoverTooltipController.shared.hideAll()
     if preservesStateOnCurrentSession && isVisible {
       if let vm = viewModel {
         stateStore.saveLens(vm.activeLens)
       }
-      let persistedTarget = isSecondaryPanelVisible ? flyoutCoordinator.activeTarget : nil
-      stateStore.saveFlyoutTarget(persistedTarget)
-      stateStore.saveOrigin(frame.origin)
     }
     removeDismissMonitors()
     flyoutCoordinator.onTargetChanged = nil
+    flyoutCoordinator.onPinnedTargetChanged = nil
+    resolvedOrigin = nil
+    resolvedSide = nil
+    resolvedSecondaryFrame = nil
+    resolvedFlyoutTarget = nil
     if forceTeardown {
       flyoutCoordinator.close(notify: false)
       secondaryPanel?.teardown(from: self)
       secondaryPanel = nil
-      lastTrackedFrameForFlyoutSide = nil
+      flyoutCoordinator.resetMountedPages()
+      flyoutCoordinator.bindRegistry(nil)
       activeTheme = nil
       activeActions = nil
       orderOut(nil)
@@ -774,13 +693,15 @@ public final class NaiwaQuickMenuPanel: NSPanel {
 
     let pngData: Data?
     if isSecondaryPanelVisible, let sec = secondaryPanel, let secondaryRep = sec.renderBitmapRep() {
-      // Composite Level-1 + Level-2 side-by-side in exact visual spacing for full visual audit!
-      let scale = max(1, Int((primaryRep.pixelsWide / max(1, Int(bounds.width.rounded())))))
-      let gapPx = Int((NaiwaQuickFlyoutGeometry.visualGap * CGFloat(scale)).rounded())
-      let padOverlap = Int((NaiwaQuickMenuPanel.shadowMargin * 2 * CGFloat(scale)).rounded())
-      let totalW = primaryRep.pixelsWide + secondaryRep.pixelsWide - padOverlap + gapPx
-      let totalH = max(primaryRep.pixelsHigh, secondaryRep.pixelsHigh)
-      let leftIsSecondary = (flyoutCoordinator.resolvedSide == .left)
+      // Use actual window origins, including a reversed or non-adjacent fallback.
+      let scale = CGFloat(primaryRep.pixelsWide) / bounds.width
+      let union = frame.union(sec.frame)
+      let totalW = Int(ceil(union.width * scale))
+      let totalH = Int(ceil(union.height * scale))
+      func destination(_ window: NSRect) -> CGRect {
+        CGRect(x: (window.minX - union.minX) * scale, y: (window.minY - union.minY) * scale,
+               width: window.width * scale, height: window.height * scale)
+      }
       let cs = CGColorSpaceCreateDeviceRGB()
       if let ctx = CGContext(
         data: nil,
@@ -791,10 +712,8 @@ public final class NaiwaQuickMenuPanel: NSPanel {
         space: cs,
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
       ), let pCG = primaryRep.cgImage, let sCG = secondaryRep.cgImage {
-        let pX = leftIsSecondary ? (secondaryRep.pixelsWide - padOverlap + gapPx) : 0
-        let sX = leftIsSecondary ? 0 : (primaryRep.pixelsWide - padOverlap + gapPx)
-        ctx.draw(pCG, in: CGRect(x: pX, y: 0, width: primaryRep.pixelsWide, height: primaryRep.pixelsHigh))
-        ctx.draw(sCG, in: CGRect(x: sX, y: 0, width: secondaryRep.pixelsWide, height: secondaryRep.pixelsHigh))
+        ctx.draw(pCG, in: destination(frame))
+        ctx.draw(sCG, in: destination(sec.frame))
         if let composed = ctx.makeImage() {
           pngData = NSBitmapImageRep(cgImage: composed).representation(using: .png, properties: [:])
         } else {
@@ -830,7 +749,7 @@ public final class NaiwaQuickMenuPanel: NSPanel {
   /// Pure decision logic for external double-click dismissal:
   /// dismisses ONLY when double-clicking blank Desktop wallpaper outside Level-1, Level-2,
   /// the Desktop Pet, and every visible normal application window (so double-clicking a word
-  /// inside Cursor/Chrome to replace it with a Buffer card NEVER closes the panel!).
+  /// inside Cursor/Chrome to replace it with a dragged item NEVER closes the panel!).
   public static func shouldDismissOnExternalDoubleClick(
     screenPoint: NSPoint,
     primaryFrame: NSRect,
@@ -844,27 +763,23 @@ public final class NaiwaQuickMenuPanel: NSPanel {
     return !normalWindowRects.contains(where: { $0.contains(screenPoint) })
   }
 
-  /// Queries visible normal-layer (`layer == 0`) external app windows converted into AppKit bottom-left screen coordinates.
-  /// Invoked ONLY when a global double-click fires while the Quick Panel is open (zero idle overhead).
-  private static func visibleNormalAppWindowFramesInAppKitCoords() -> [NSRect] {
-    guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-      return []
+  func handleExternalDoubleClick(at point: NSPoint) {
+    guard isVisible, !visiblePanelFrames.contains(where: { $0.contains(point) }),
+          !(petScreenFrameProvider?() ?? anchorPetFrame).contains(point) else { return }
+    let generation = presentationGeneration
+    queryVisibleWindows(generation, { [weak self] in
+      guard let self, self.isVisible else { return nil }
+      return self.presentationGeneration
+    }) { [weak self] result in
+      guard let self, self.isVisible, self.presentationGeneration == generation, let records = result.records,
+            !self.ownWindowFramesProvider().contains(where: { $0.contains(point) }) else { return }
+      if Self.shouldDismissOnExternalDoubleClick(
+        screenPoint: point, primaryFrame: self.frame,
+        secondaryFrame: self.isSecondaryPanelVisible ? self.secondaryPanel?.frame : nil,
+        petFrame: self.petScreenFrameProvider?() ?? self.anchorPetFrame,
+        normalWindowRects: records.map(\.frame)
+      ) { self.dismiss() }
     }
-    let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 900.0
-    let selfPID = ProcessInfo.processInfo.processIdentifier
-    var rects: [NSRect] = []
-    rects.reserveCapacity(16)
-    for info in rawList {
-      guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
-      if let ownerPID = info[kCGWindowOwnerPID as String] as? Int32, ownerPID == selfPID { continue }
-      if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
-      guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-            let cgRect = CGRect(dictionaryRepresentation: boundsDict),
-            cgRect.width > 1, cgRect.height > 1 else { continue }
-      let appKitY = primaryMaxY - cgRect.origin.y - cgRect.height
-      rects.append(NSRect(x: cgRect.origin.x, y: appKitY, width: cgRect.width, height: cgRect.height))
-    }
-    return rects
   }
 
   /// Persistent monitor: NEVER auto-dismisses on single outside clicks!
@@ -877,6 +792,7 @@ public final class NaiwaQuickMenuPanel: NSPanel {
     localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
       guard let self, self.isVisible else { return event }
       if event.type == .keyDown && event.keyCode == 53 && self.ownsInteractionWindow(event.window) { // Esc
+        DesktopPointerRouting.shared.release(.escape)
         if self.flyoutCoordinator.isEditingInlineText {
           return event
         }
@@ -896,22 +812,7 @@ public final class NaiwaQuickMenuPanel: NSPanel {
 
     globalDoubleClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
       guard event.clickCount == 2 else { return }
-      let screenPt = NSEvent.mouseLocation
-      Task { @MainActor [weak self] in
-        guard let self, self.isVisible else { return }
-        let secFrame = (self.secondaryPanel?.isVisible == true) ? self.secondaryPanel?.frame : nil
-        let petFrame = self.petScreenFrameProvider?()
-        let normalWindows = Self.visibleNormalAppWindowFramesInAppKitCoords()
-        if Self.shouldDismissOnExternalDoubleClick(
-          screenPoint: screenPt,
-          primaryFrame: self.frame,
-          secondaryFrame: secFrame,
-          petFrame: petFrame,
-          normalWindowRects: normalWindows
-        ) {
-          self.dismiss()
-        }
-      }
+      self?.handleExternalDoubleClick(at: NSEvent.mouseLocation)
     }
   }
 
@@ -1031,7 +932,7 @@ public struct NaiwaQuickMenuRootView: View {
   private var selectedMode: InitiativeLevel { viewModel.selectedMode }
   private var isCompanionModeExpanded: Bool { viewModel.isCompanionModeExpanded }
   private var audioEnabled: Bool { viewModel.audioEnabled }
-  private var showsAIChatInput: Bool { viewModel.showsAIChatInput }
+  private var showsCommandInput: Bool { viewModel.showsCommandInput }
   private var pluginSurfaces: [CapabilityQuickSurfaceDescriptor] { viewModel.pluginSurfaces }
   private var pluginToggleItems: [NaiwaQuickPluginToggleItem] { viewModel.pluginToggleItems }
 
@@ -1357,7 +1258,7 @@ public struct NaiwaQuickMenuRootView: View {
     switch lens {
     case .interact: return "投喂 6 款风味零食，解锁不同表情与隐藏彩蛋组合"
     case .perform: return "点播 60fps 音乐大舞与各种日常小戏"
-    case .plugins: return "快捷操作与管理扩展模块（充能、提醒、寻蛙游戏、AI 对话）"
+    case .plugins: return CapabilityDockPresentation.tooltip
     }
   }
 
@@ -1386,7 +1287,7 @@ public struct NaiwaQuickMenuRootView: View {
     .clipped()
   }
 
-  // MARK: - Lens 1: 互动 (Home Horizontal 4-Plugin Quick-Dock + Proportional Feeding Tray + Optional AI Chat)
+  // MARK: - Lens 1: 互动 (Quick surfaces and feeding tray)
 
   private struct HomePluginDockSlot: Identifiable {
     let id: String
@@ -1403,21 +1304,13 @@ public struct NaiwaQuickMenuRootView: View {
     let surface: CapabilityQuickSurfaceDescriptor?
   }
 
-  private static let canonicalHomePluginOrder: [String] = [
-    CapabilityModuleId.bufferCharge,
-    CapabilityModuleId.wellnessReminder,
-    CapabilityModuleId.miniGame,
-    CapabilityModuleId.aiChat,
-  ]
-
-  /// Up to 4 plugins arranged horizontally on Home (`互动`) so Buffer, Reminder, Mini-Game, and AI Chat
-  /// are always 1 click away (enabled plugins show live badges & toggle Level-2; disabled slots hot-enable & open Level-2).
+  /// Both active and inactive slots can be opened directly from the home dock.
   private var homeHorizontalPluginSlots: [HomePluginDockSlot] {
     let surfaceById = Dictionary(uniqueKeysWithValues: pluginSurfaces.map { ($0.moduleId, $0) })
     let toggleById = Dictionary(uniqueKeysWithValues: pluginToggleItems.map { ($0.id, $0) })
 
     var orderedIds: [String] = []
-    for canonical in Self.canonicalHomePluginOrder {
+    for canonical in CapabilityDockPresentation.canonicalHomePluginOrder {
       if toggleById[canonical] != nil || surfaceById[canonical] != nil {
         orderedIds.append(canonical)
       }
@@ -1436,12 +1329,12 @@ public struct NaiwaQuickMenuRootView: View {
       let fullTitle = surf?.title ?? toggle?.title ?? id
       return HomePluginDockSlot(
         id: id,
-        shortTitle: Self.homeShortPluginTitle(for: id, fallback: fullTitle),
+        shortTitle: CapabilityDockPresentation.homeShortPluginTitle(for: id, fallback: fullTitle),
         fullTitle: fullTitle,
         subtitle: surf?.statusLine ?? toggle?.subtitle ?? "",
-        microStatus: Self.homeMicroStatus(for: id, surface: surf, isEnabled: enabled),
-        iconName: surf.map { iconName(for: $0.iconKind) } ?? Self.fallbackIconName(forModuleId: id),
-        propAssetRelativePath: surf?.propAssetRelativePath ?? Self.fallbackPropPath(forModuleId: id),
+        microStatus: CapabilityDockPresentation.homeMicroStatus(for: id, surface: surf, isEnabled: enabled),
+        iconName: surf.map { iconName(for: $0.iconKind) } ?? CapabilityDockPresentation.fallbackIconName(forModuleId: id),
+        propAssetRelativePath: surf?.propAssetRelativePath ?? CapabilityDockPresentation.fallbackPropPath(forModuleId: id),
         isEnabled: enabled,
         supportsQuickFlyout: surf?.supportsQuickFlyout ?? true,
         badgeCount: surf?.badgeCount,
@@ -1451,80 +1344,30 @@ public struct NaiwaQuickMenuRootView: View {
     }
   }
 
-  private static func homeShortPluginTitle(for moduleId: String, fallback: String) -> String {
-    switch moduleId {
-    case CapabilityModuleId.bufferCharge: return "Buffer充能"
-    case CapabilityModuleId.wellnessReminder: return "定时提醒"
-    case CapabilityModuleId.miniGame: return "寻蛙游戏"
-    case CapabilityModuleId.aiChat: return "AI 对话"
-    default: return fallback
-    }
-  }
-
-  private static func fallbackIconName(forModuleId moduleId: String) -> String {
-    switch moduleId {
-    case CapabilityModuleId.bufferCharge: return "bolt.fill"
-    case CapabilityModuleId.wellnessReminder: return "drop.fill"
-    case CapabilityModuleId.miniGame: return "gamecontroller.fill"
-    case CapabilityModuleId.aiChat: return "bubble.left.and.text.bubble.right.fill"
-    default: return "square.grid.2x2.fill"
-    }
-  }
-
-  private static func fallbackPropPath(forModuleId moduleId: String) -> String? {
-    switch moduleId {
-    case CapabilityModuleId.bufferCharge: return "props/buffer_charge_card.png"
-    case CapabilityModuleId.wellnessReminder: return "props/reminder_water_badge.png"
-    default: return nil
-    }
-  }
-
-  private static func homeMicroStatus(
-    for moduleId: String,
-    surface: CapabilityQuickSurfaceDescriptor?,
-    isEnabled: Bool
-  ) -> String {
-    guard isEnabled, let surf = surface else { return "点按开启" }
-    switch moduleId {
-    case CapabilityModuleId.bufferCharge:
-      if let count = surf.badgeCount, count > 0 {
-        return "\(count)张待发"
-      }
-      return "随时暂存"
-    case CapabilityModuleId.wellnessReminder:
-      return surf.hasHighlightDot ? "计时中" : "已开启"
-    case CapabilityModuleId.miniGame:
-      return "来一局"
-    case CapabilityModuleId.aiChat:
-      return surf.hasHighlightDot ? "已就绪" : "待配置"
-    default:
-      return "已开启"
-    }
-  }
 
   private var interactLensContent: some View {
     let dockSlots = homeHorizontalPluginSlots
     let hasDockSlots = !dockSlots.isEmpty
     let snackPillHeight: CGFloat
-    if showsAIChatInput && hasDockSlots {
+    if showsCommandInput && hasDockSlots {
       snackPillHeight = 68
     } else if hasDockSlots {
       snackPillHeight = 82
-    } else if showsAIChatInput {
+    } else if showsCommandInput {
       snackPillHeight = 84
     } else {
       snackPillHeight = 96
     }
 
     return VStack(alignment: .leading, spacing: 7) {
-      if showsAIChatInput {
+      if showsCommandInput {
         quickChatRow
       }
 
       homePluginQuickDock(slots: dockSlots)
 
       if snapshot.feedingEnabled {
-        feedingTrayCard(pillHeight: snackPillHeight, compact: hasDockSlots || showsAIChatInput)
+        feedingTrayCard(pillHeight: snackPillHeight, compact: hasDockSlots || showsCommandInput)
       } else {
         VStack(alignment: .leading, spacing: 4) {
           Text("投喂已关闭")
@@ -1561,7 +1404,7 @@ public struct NaiwaQuickMenuRootView: View {
           Text("快捷插件入口")
             .font(ClayMetrics.fontSegment)
             .foregroundStyle(theme.inkPrimary)
-          Text("开启 Buffer 充能、提醒或寻蛙游戏")
+          Text(CapabilityDockPresentation.emptyHint)
             .font(ClayMetrics.fontTag)
             .foregroundStyle(theme.inkMuted)
             .lineLimit(1)
@@ -1586,8 +1429,8 @@ public struct NaiwaQuickMenuRootView: View {
       .focusEffectDisabled()
     } else {
       let enabledCount = slots.filter(\.isEnabled).count
-      let bufferQuickAction = pluginSurfaces
-        .first(where: { $0.moduleId == CapabilityModuleId.bufferCharge })?
+      let pinnedAction = pluginSurfaces
+        .first(where: { $0.moduleId == CapabilityDockPresentation.pinnedActionModule })?
         .quickActions.first
       let isManagerOpen = (flyoutCoordinator.activeTarget == .pluginManager)
 
@@ -1601,7 +1444,7 @@ public struct NaiwaQuickMenuRootView: View {
             .foregroundStyle(theme.inkFaint)
           Spacer(minLength: 4)
 
-          if let quickAct = bufferQuickAction {
+          if let quickAct = pinnedAction {
             Button {
               quickAct.action()
               refreshPluginsLive()
@@ -1682,7 +1525,7 @@ public struct NaiwaQuickMenuRootView: View {
 
       ZStack(alignment: .leading) {
         if chatDraft.isEmpty {
-          Text("说句话，或“跳个舞 / 15分钟后提醒…”")
+          Text(CapabilityDockPresentation.commandPlaceholder)
             .font(ClayMetrics.fontSettingCaption)
             .foregroundStyle(theme.inkMuted)
             .lineLimit(1)
@@ -1964,7 +1807,7 @@ public struct NaiwaQuickMenuRootView: View {
               Text("暂未开启扩展插件")
                 .font(ClayMetrics.fontSegment)
                 .foregroundStyle(theme.inkPrimary)
-              Text("悬停下方「管理扩展」即可在侧边二级面板按需开启充能、提醒、寻蛙游戏或 AI 对话。")
+              Text(CapabilityDockPresentation.activationHint)
                 .font(ClayMetrics.fontTag)
                 .foregroundStyle(theme.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2010,15 +1853,7 @@ public struct NaiwaQuickMenuRootView: View {
   }
 
   private func iconName(for kind: CapabilityIconKind) -> String {
-    switch kind {
-    case .chargeSpark: return "bolt.fill"
-    case .frogTummy: return "circle.circle.fill"
-    case .waterDrop: return "drop.fill"
-    case .arcadeGame: return "gamecontroller.fill"
-    case .aiChat: return "bubble.left.and.text.bubble.right.fill"
-    case .modulesGrid: return "square.grid.2x2.fill"
-    case .petHome: return "house.fill"
-    }
+    CapabilityDockPresentation.symbol(for: kind)
   }
 
   private func refreshPluginsLive() {

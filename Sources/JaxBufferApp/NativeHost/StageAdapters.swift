@@ -1,6 +1,12 @@
 import Cocoa
 import PetCore
 
+extension CoreRect {
+  init(_ rect: NSRect) {
+    self.init(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
+  }
+}
+
 @MainActor
 extension ComposedActorState {
   func applyingPreviewEquipment(from kernel: PetKernel) -> Self {
@@ -207,7 +213,7 @@ private final class WindowDropIndicatorPanel: NSPanel {
     )
     isFloatingPanel = true
     acceptsMouseMovedEvents = true
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+    level = WindowLayerRole.flightFX.level
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     backgroundColor = .clear
     isOpaque = false
@@ -268,6 +274,149 @@ private final class WindowDropIndicatorPanel: NSPanel {
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
+/// Window identity complements the process-wide press token. A second actor may
+/// never inherit a pickup, and ordering out an unrelated panel cannot cancel it.
+@MainActor
+final class DesktopPointerRouting {
+  static let shared = DesktopPointerRouting()
+  private let input = DesktopInputOwnershipController.shared
+  private weak var source: NSWindow?
+  private var pressGeneration: UInt64?
+  private var dragBaseline: Int?
+  private var localMonitor: Any?
+  private var globalMonitor: Any?
+
+  func install() {
+    guard localMonitor == nil else { return }
+    let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .keyDown]
+    localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+      self?.observe(event, external: false)
+      return event
+    }
+    globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+      self?.observe(event, external: true)
+    }
+  }
+
+  func uninstall() {
+    if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+    if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+    localMonitor = nil
+    globalMonitor = nil
+    release(.hide)
+  }
+
+  private func observe(_ event: NSEvent, external: Bool) {
+    switch event.type {
+    case .leftMouseDown:
+      // A mouse-up consumed by a native tracking loop must not poison a new sequence.
+      if input.isPressed { release(.cancel) }
+      if external {
+        dragBaseline = NSPasteboard(name: .drag).changeCount
+        press(.none, in: nil)
+      } else if !(event.window is ActorSlotPanel || event.window is NaiwaQuickMenuPanel
+                    || event.window is NaiwaQuickSecondaryPanel) {
+        press(.none, in: event.window)
+      }
+    case .leftMouseDragged where external:
+      // A selection, resize, or window drag has no new drag pasteboard.
+      guard let dragBaseline, input.owner == .none else { return }
+      let board = NSPasteboard(name: .drag)
+      guard board.changeCount != dragBaseline,
+            board.availableType(from: [.fileURL, .URL, .string, .png, .tiff]) != nil else { return }
+      self.dragBaseline = nil
+      pressGeneration = input.beginDrag(.externalFileDrag)
+    case .leftMouseUp:
+      // The dragging source consumes its own token in endedAt after classifying
+      // the native operation. Releasing it here would turn a drop into a cancel.
+      if input.owner == .internalCardDrag {
+        stopActorCapture()
+      } else if input.owner == .petPickupDrag {
+        // The actor delivers a matching up before retiring its generation.
+        if external || event.window !== source { release(.cancel) }
+      } else {
+        release(.mouseUp)
+      }
+    case .keyDown where event.keyCode == 53:
+      release(.escape)
+    default:
+      break
+    }
+  }
+
+  /// AppKit tracking loops (e.g. a slider) can consume the up event before a
+  /// monitor sees it. Only reconcile sequences started here, never retire a
+  /// native card source before its terminal draggingSession callback.
+  func reconcileButtonState(isLeftPressed: Bool) {
+    guard !isLeftPressed, let pressGeneration, input.isPressed,
+          input.generation == pressGeneration, input.owner != .internalCardDrag else { return }
+    release(input.owner == .petPickupDrag ? .cancel : .mouseUp)
+  }
+
+  func panelEvent(_ event: NSEvent, in window: NSWindow) {
+    switch event.type {
+    case .leftMouseDown:
+      let hit = window.contentView?.hitTest(event.locationInWindow)
+      // An unclaimed card press locks routing but can be promoted by the native
+      // drag source only after crossing its drag threshold.
+      let owner: DesktopInputOwnership
+      if hit is any PetInternalDragSource {
+        owner = .none
+      } else if hit is QuickCardDragNSView, NaiwaQuickMenuPanel.isPointInHeaderDragZone(event.locationInWindow) {
+        owner = .panelHeaderDrag
+      } else {
+        owner = .panelButtonPress
+      }
+      press(owner, in: window)
+    case .leftMouseUp:
+      if input.owner != .internalCardDrag { release(.mouseUp, from: window) }
+    case .keyDown where event.keyCode == 53:
+      release(.escape)
+    default:
+      break
+    }
+  }
+
+  func press(_ owner: DesktopInputOwnership, in window: NSWindow?, bodyHit: Bool = false) {
+    guard !input.isPressed else { return }
+    input.mouseDown(owner, insideFrame: bodyHit, committedBodyHit: bodyHit)
+    source = window
+    pressGeneration = input.generation
+    if owner == .panelButtonPress || owner == .panelHeaderDrag || owner == .none {
+      stopActorCapture()
+    }
+  }
+
+  func ownsPickup(_ actor: ActorSlotPanel) -> Bool {
+    input.owner == .petPickupDrag && source === actor && pressGeneration == input.generation
+  }
+
+  func release(_ reason: DesktopInputOwnershipController.ReleaseReason, from window: NSWindow? = nil) {
+    if let window {
+      let hidingDropTarget = window is ActorSlotPanel && input.owner == .externalFileDrag
+      guard hidingDropTarget || window === source else {
+        if reason != .mouseUp, let actor = window as? ActorSlotPanel {
+          actor.petView.cancelActivePickup()
+        }
+        return
+      }
+    }
+    let actor = source as? ActorSlotPanel
+    dragBaseline = nil
+    source = nil
+    pressGeneration = nil
+    if input.isPressed { input.release(reason) }
+    if reason != .mouseUp { actor?.petView.cancelActivePickup() }
+    stopActorCapture()
+  }
+
+  private func stopActorCapture() {
+    for case let actor as ActorSlotPanel in NSApp.windows where actor.isVisible && !actor.ignoresMouseEvents {
+      actor.ignoresMouseEvents = true
+    }
+  }
+}
+
 /// Thin non-activating floating borderless panel hosting one actor slot on screen.
 /// Hot-swaps cleanly between `LayeredPetView` (2.5D PNG) and lazy `SceneKitPetView` (native 3D Metal).
 @MainActor
@@ -311,9 +460,10 @@ final class ActorSlotPanel: NSPanel {
   ) {
     self.actorId = actorId
     self.petView = LayeredPetView(frame: NSRect(origin: .zero, size: size), actorId: actorId)
+    self.petView.registryDidChange(packRegistry)
     self.petView.showsLeftQuickAdd = showsLeftQuickAdd
     self.petView.visualURLResolver = { [weak packRegistry] in packRegistry?.resolveSafeVisualURL(named: $0) }
-    self.petView.pluginAudioOwner = { [weak packRegistry] in packRegistry?.pluginAudioOwner(for: $0) }
+    self.petView.pluginAssetOwner = { [weak packRegistry] in packRegistry?.pluginAudioOwner(for: $0) }
     super.init(
       contentRect: NSRect(origin: .zero, size: size),
       styleMask: [.borderless, .nonactivatingPanel],
@@ -322,7 +472,7 @@ final class ActorSlotPanel: NSPanel {
     )
     isFloatingPanel = true
     acceptsMouseMovedEvents = true
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+    level = WindowLayerRole.level(for: .desktop(.petActor))
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     backgroundColor = .clear
     isOpaque = false
@@ -332,13 +482,32 @@ final class ActorSlotPanel: NSPanel {
     // Naiwa's exact visible pixel silhouette (or visible quick-add / choice buttons / active drags).
     ignoresMouseEvents = true
     contentView = petView
+    petView.onPresentedHitGeometryChanged = { [weak self] in self?.refreshPassiveCapture() }
     if initialMode == .sceneKit3D {
       setRendererMode(.sceneKit3D)
     }
   }
 
   /// Set `true` while offscreen prewarming or invisible so pointer sync never re-enables mouse capture.
-  var isMouseInteractionSuspended: Bool = false
+  var isMouseInteractionSuspended: Bool = false {
+    didSet {
+      if isMouseInteractionSuspended {
+        DesktopPointerRouting.shared.release(.hide, from: self)
+        ignoresMouseEvents = true
+      }
+    }
+  }
+
+  override func cancelOperation(_ sender: Any?) {
+    DesktopPointerRouting.shared.release(.cancel, from: self)
+    super.cancelOperation(sender)
+  }
+
+  override func orderOut(_ sender: Any?) {
+    DesktopPointerRouting.shared.release(.hide, from: self)
+    ignoresMouseEvents = true
+    super.orderOut(sender)
+  }
 
   /// True when `localPoint` (in panel coordinates) lies on Naiwa's actual visible silhouette,
   /// visible quick-add button, or visible choice buttons.
@@ -352,22 +521,55 @@ final class ActorSlotPanel: NSPanel {
     return petView.hasInteractiveHit(at: localPoint)
   }
 
+  /// A frame can change under a stationary pointer between input ticks. Drop
+  /// the previous capture as the new pixels appear, then recheck on mask commit.
+  /// Existing presses and native drag sessions retain their own routing.
+  private func refreshPassiveCapture() {
+    guard rendererMode == .layered25D, !petView.isPointerPressActive,
+          !DesktopInputOwnershipController.shared.isPressed else { return }
+    guard isVisible else {
+      if !ignoresMouseEvents { ignoresMouseEvents = true }
+      return
+    }
+    let point = NSEvent.mouseLocation
+    guard frame.contains(point) else {
+      if !ignoresMouseEvents { ignoresMouseEvents = true }
+      return
+    }
+    let capture = NSEvent.pressedMouseButtons & 1 == 0
+      && hasInteractiveHit(at: convertPoint(fromScreen: point))
+    if ignoresMouseEvents == capture { ignoresMouseEvents = !capture }
+  }
+
   /// Compact 10pt approach halo around Naiwa's visible silhouette ONLY while an external left-button
   /// drag-to-feed session is in flight, giving macOS Drag Manager clean entry into `NSDraggingDestination`
   /// without ever blocking desktop clicks during normal pointer movement.
-  private func shouldAcceptExternalDropApproach(at localPoint: NSPoint) -> Bool {
+  private func isNearDropSilhouette(at localPoint: NSPoint, bodyHit: Bool) -> Bool {
     guard !isMouseInteractionSuspended, alphaValue >= 0.05, petView.flightOverride == nil else {
       return false
     }
-    if rendererMode == .sceneKit3D {
-      guard petView.acceptsExternalDropFeed, let v3 = sceneKitView else { return false }
-      return v3.hitTest(localPoint: CorePoint(x: localPoint.x, y: localPoint.y), for: actorId) != nil
-    }
     guard petView.acceptsExternalDropFeed else { return false }
-    if petView.hasInteractiveHit(at: localPoint) { return true }
+    if rendererMode == .sceneKit3D { return bodyHit }
+    if bodyHit { return true }
     let sil = petView.currentInteractiveSilhouetteBoundingRect
     guard !sil.isEmpty else { return false }
     return sil.insetBy(dx: -10, dy: -10).contains(localPoint)
+  }
+
+  /// The destination callback is itself proof of a real native drag (including
+  /// one that started before our global event monitor was installed).
+  func acceptExternalDrop(at point: NSPoint) -> Bool {
+    let input = DesktopInputOwnershipController.shared
+    if input.owner == .none { input.beginDrag(.externalFileDrag) }
+    guard input.owner == .externalFileDrag else { return false }
+    defer { DesktopPointerRouting.shared.release(.mouseUp) }
+    guard frame.contains(point) else { return false }
+    let local = convertPoint(fromScreen: point)
+    let bodyHit = rendererMode == .sceneKit3D ? hasInteractiveHit(at: local) : petView.geometry.isBodyDropTarget(at: local)
+    return input.hitPolicy(
+      insideFrame: true, committedBodyHit: bodyHit,
+      nearSilhouette: isNearDropSilhouette(at: local, bodyHit: bodyHit)
+    ).acceptsDrop
   }
 
   /// Synchronizes `ignoresMouseEvents` (100% transparent-air click-through outside Naiwa's visible silhouette)
@@ -394,12 +596,13 @@ final class ActorSlotPanel: NSPanel {
 
     let insideFrame = frame.contains(screenMouse)
     let localPt = NSPoint(x: screenMouse.x - frame.minX, y: screenMouse.y - frame.minY)
-    let pressingOrDraggingPet = petView.isPointerPressActive
+    let input = DesktopInputOwnershipController.shared
+    let pressingOrDraggingPet = DesktopPointerRouting.shared.ownsPickup(self)
 
     // Single silhouette hit-test per pointer event (skipped completely while already pressing/dragging pet!)
     let precomputedZone: PetBodyZone?
     let hitInteractive: Bool
-    if pressingOrDraggingPet || !insideFrame {
+    if pressingOrDraggingPet || !insideFrame || input.owner == .panelHeaderDrag || input.owner == .panelButtonPress {
       precomputedZone = nil
       hitInteractive = pressingOrDraggingPet
     } else if rendererMode == .layered25D {
@@ -416,10 +619,12 @@ final class ActorSlotPanel: NSPanel {
       hitInteractive = hasInteractiveHit(at: localPt)
     }
 
-    let isInteractive = pressingOrDraggingPet || hitInteractive
-    let wantsDropTarget = isLeftButtonPressed
-      && (DeliveryEngine.shared.isInternalDragActive || (insideFrame && shouldAcceptExternalDropApproach(at: localPt)))
-    let shouldIgnore = !(isInteractive || wantsDropTarget)
+    let near = input.owner.isDropSession && isLeftButtonPressed && insideFrame
+      && isNearDropSilhouette(at: localPt, bodyHit: rendererMode == .sceneKit3D ? hitInteractive : precomputedZone != nil)
+    let policy = input.hitPolicy(insideFrame: insideFrame, committedBodyHit: hitInteractive, nearSilhouette: near)
+    let shouldIgnore = policy.ignoresMouseEvents
+      || (input.owner == .petPickupDrag && !pressingOrDraggingPet)
+      || (input.owner == .none && isLeftButtonPressed)
 
     let wasIgnoring = ignoresMouseEvents
     if ignoresMouseEvents != shouldIgnore {
@@ -436,16 +641,40 @@ final class ActorSlotPanel: NSPanel {
     if rendererMode == .layered25D {
       _ = petView.syncExternalHoverCursor(
         localPoint: localPt,
-        isInsideWindow: insideFrame,
+        isInsideWindow: insideFrame && !shouldIgnore,
         isMouseButtonPressed: isAnyButtonPressed,
         now: now,
         precomputedZone: Optional(precomputedZone)
       )
     }
-    return isInteractive
+    return !shouldIgnore && (pressingOrDraggingPet || hitInteractive)
   }
 
   override func sendEvent(_ event: NSEvent) {
+    let routing = DesktopPointerRouting.shared
+    switch event.type {
+    case .leftMouseDown:
+      let hit = frame.contains(convertPoint(toScreen: event.locationInWindow))
+        && hasInteractiveHit(at: event.locationInWindow)
+      guard hit else {
+        ignoresMouseEvents = true
+        return
+      }
+      routing.press(.petPickupDrag, in: self, bodyHit: true)
+      guard routing.ownsPickup(self) else { return }
+    case .leftMouseDragged:
+      guard routing.ownsPickup(self) else { return }
+    case .leftMouseUp:
+      guard routing.ownsPickup(self) else { return }
+      if rendererMode == .layered25D, petView.isPointerPressActive, !petView.matchesPickup(event) { return }
+      super.sendEvent(event)
+      routing.release(.mouseUp, from: self)
+      return
+    case .keyDown where event.keyCode == 53:
+      routing.release(.escape)
+    default:
+      break
+    }
     if rendererMode == .layered25D,
        !ignoresMouseEvents,
        (event.type == .cursorUpdate || event.type == .mouseEntered) {
@@ -535,23 +764,6 @@ final class ActorSlotPanel: NSPanel {
     }
   }
 
-  func triggerReminderRipple(isStrict: Bool) {
-    petView.triggerReminderRipple(isStrict: isStrict)
-  }
-
-  func setBufferDropHoverAura(_ active: Bool) { petView.setBufferDropHoverAura(active) }
-  func setBufferDropApproach(active: Bool, tsundere: Bool, directionX: CGFloat) {
-    petView.setBufferDropApproach(active: active, tsundere: tsundere, directionX: directionX)
-  }
-  func triggerBufferEmptyAirPuff() { petView.triggerBufferEmptyAirPuff() }
-  func triggerBufferIngestAura() { petView.triggerBufferIngestAura() }
-  func triggerBufferPostSwallowFX(tier: BufferBellyFullnessTier) { petView.triggerBufferPostSwallowFX(tier: tier) }
-  func triggerBufferShakeBuildUp(step: Int) { petView.triggerBufferShakeBuildUp(step: step) }
-  func triggerBufferSpitRipple() { petView.triggerBufferSpitRipple() }
-  @discardableResult
-  func triggerBufferBlackHoleVortex(mode: LayeredPetView.BufferBlackHoleVortexMode) -> Bool {
-    petView.triggerBufferBlackHoleVortex(mode: mode)
-  }
 
   func triggerCelebrationSparks() {
     petView.triggerCelebrationSparks()
@@ -611,7 +823,7 @@ final class ActorSlotPanel: NSPanel {
   func reassertActiveSpaceBehavior(stationary: Bool = true) {
     isFloatingPanel = true
     hidesOnDeactivate = false
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+    level = WindowLayerRole.level(for: petView.flightOverride == nil ? .desktop(.petActor) : .crossWindowLeapActor)
     collectionBehavior = stationary
       ? [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
       : [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -633,7 +845,7 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
 
   private let kernel: PetKernel
   private var actorPanels: [String: ActorSlotPanel] = [:]
-  private var tickTimer: Timer?
+  private let frameDriver = StageFrameDriver()
   private var currentTheme: UIThemeManifest = .fallbackMidnight
   public private(set) var rendererMode: PetRendererMode = .layered25D
   public private(set) var petScale: CGFloat = 1.0
@@ -671,15 +883,23 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
   public var onPrimaryEnterCompleted: ((_ generation: UInt64, _ intentId: String) -> Void)?
   public var onPrimaryExitCompleted: ((_ generation: UInt64, _ targetIntent: String) -> Void)?
   public var onPrimaryStageDeactivatedOrSuspended: (() -> Void)?
+  var onActorPickupCancelled: (() -> Void)?
   public var onTapLeftQuickAdd: (() -> Void)?
   public var onContextMenu: ((NSEvent, NSView) -> Void)?
   public var onActorPickupStart: ((_ actorId: String, _ screenPoint: NSPoint) -> Void)?
   public var onActorLiftMoved: ((_ actorId: String, _ screenPoint: NSPoint) -> Void)?
+
   public var onActorPickupDrop: ((_ actorId: String, _ screenPoint: NSPoint) -> Void)?
+
+  let playbackEvents = PlaybackEventRouter()
+  var internalDropTypes: [NSPasteboard.PasteboardType] = [] {
+    didSet { primaryActorPanel?.petView.internalDropTypes = internalDropTypes }
+  }
+  var onInternalDrop: ((any PetInternalDragSource) -> Bool)?
   public var onExternalDropFeed: ((_ text: String?, _ fileURLs: [URL], _ imageData: Data?, _ screenPoint: NSPoint) -> Bool)?
-  public var onBufferDropHoverStateChanged: ((_ hovering: Bool, _ isInternalCard: Bool) -> Void)?
-  public var onBufferDropApproachChanged: ((_ approaching: Bool, _ isInternalCard: Bool, _ directionX: CGFloat) -> Void)?
-  private var isBufferDragApproachingPrimary: Bool = false
+  public var onDropHoverStateChanged: ((_ hovering: Bool, _ isInternalCard: Bool) -> Void)?
+  public var onDropApproachChanged: ((_ approaching: Bool, _ isInternalCard: Bool, _ directionX: CGFloat) -> Void)?
+  private var isDragApproachingPrimary: Bool = false
   public var onPrimaryHorizontalPortalWrap: ((_ exitedLeft: Bool) -> Void)?
   private var allowsDragPickup: Bool = true
   private var patrolLegTraveledPt: CGFloat = 0
@@ -820,6 +1040,10 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
 
   public func setPrimaryPanelVisible(_ visible: Bool) {
     guard let panel = actorPanels[ActorRef.primaryPet.id] else { return }
+    if !visible {
+      DesktopPointerRouting.shared.release(.hide, from: panel)
+      panel.ignoresMouseEvents = true
+    }
     let targetAlpha: CGFloat = visible ? 1.0 : 0.0
     if abs(panel.alphaValue - targetAlpha) > 0.005 {
       panel.alphaValue = targetAlpha
@@ -890,7 +1114,9 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
 
     if clampedWraps == 0 && dropDistance <= GravityFallKinematics.minDropThresholdPt {
       let snappedX = round(min(max(frame.origin.x, minX), maxX))
-      panel.setFrameOrigin(NSPoint(x: snappedX, y: floorY))
+      if let landing = clearLanding(at: NSPoint(x: snappedX, y: floorY), for: frame, within: vf) {
+        panel.setFrameOrigin(landing)
+      }
       panel.petView.resetJumpPhysics()
       panel.petView.triggerLandingBounce()
       onImpact(dropDistance, 0)
@@ -904,7 +1130,9 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
           onPortalWrap?(pass)
         }
       }
-      panel.setFrameOrigin(NSPoint(x: snappedX, y: floorY))
+      if let landing = clearLanding(at: NSPoint(x: snappedX, y: floorY), for: frame, within: vf) {
+        panel.setFrameOrigin(landing)
+      }
       panel.petView.resetJumpPhysics()
       let totalEstDrop = dropDistance + CGFloat(clampedWraps) * sf.height
       let estImpactSpeed = min(1450.0, sqrt(2.0 * GravityFallKinematics.gravityPtPerSec2 * max(1.0, totalEstDrop)))
@@ -1015,7 +1243,12 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       )
     }
     activeFallState = next
-    panel.setFrameOrigin(NSPoint(x: round(next.x), y: round(next.y)))
+    let proposed = NSPoint(x: round(next.x), y: round(next.y))
+    if !next.landed {
+      panel.setFrameOrigin(proposed)
+    } else if let landing = clearLanding(at: proposed, for: panel.frame) {
+      panel.setFrameOrigin(landing)
+    }
 
     if next.landed {
       let portalBonus = CGFloat(activeFallPortalTotalWraps) * max(600.0, activeFallPortalWrapTopY - activeFallPortalWrapBottomY)
@@ -1213,6 +1446,19 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     occlusionRect: NSRect? = nil,
     onLanded: (() -> Void)?
   ) {
+    guard let safe = clearLanding(at: NSPoint(x: plan.to.x, y: plan.to.y), for: panel.frame) else {
+      cancelActiveJump()
+      return
+    }
+    let from = CorePoint(x: panel.frame.minX, y: panel.frame.minY)
+    let to = CorePoint(x: safe.x, y: safe.y)
+    // Previous hops can be displaced by panels opened during flight.
+    let plan = to == plan.to && from == plan.from ? plan : ParabolicJumpPlan(
+      from: from, to: to, anticipationSeconds: plan.anticipationSeconds, flightSeconds: plan.flightSeconds,
+      arcPeakY: max(from.y, to.y) + plan.arcHeightAboveHighest, arcHeightAboveHighest: plan.arcHeightAboveHighest,
+      distancePt: hypot(to.x - from.x, to.y - from.y), horizontalSign: to.x < from.x ? -1 : 1,
+      gravityPtPerSec2: plan.gravityPtPerSec2
+    )
     let facingLeft = plan.horizontalSign < 0
     activeJumpPlan = plan
     activeJumpOcclusionRect = occlusionRect
@@ -1282,7 +1528,13 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
 
     let planElapsed = rawElapsed - activeJumpLeadSeconds
     let sample = plan.sample(at: planElapsed)
-    panel.setFrameOrigin(NSPoint(x: round(sample.origin.x), y: round(sample.origin.y)))
+    let proposed = NSPoint(x: round(sample.origin.x), y: round(sample.origin.y))
+    if sample.phase == .landed {
+      guard let landing = clearLanding(at: proposed, for: panel.frame) else { cancelActiveJump(); return }
+      panel.setFrameOrigin(landing)
+    } else {
+      panel.setFrameOrigin(proposed)
+    }
     panel.petView.syncWindowOcclusionMask()
 
     if sample.phase == .airborne && !activeJumpDidFireTakeoffDust {
@@ -1697,21 +1949,142 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
   public private(set) var isWindowDropLedgeIndicatorVisible: Bool = false
   public var windowDropLedgeHintLabelForTesting: String { WindowDropIndicatorPanel.hintLabelText }
 
-  public func setPrimaryActorOrigin(_ origin: NSPoint, animated: Bool, duration: TimeInterval = 0.22) {
+  /// Only the host knows which workspace surfaces are actually visible. Take a
+  /// fresh snapshot for each movement, including a final check at touchdown.
+  var hostObstacleRects: @MainActor () -> [NSRect] = { [] }
+
+  private func avoidance(for size: NSSize) -> HostObstacleAvoidanceSolver? {
+    let obstacles = hostObstacleRects()
+    guard !obstacles.isEmpty else { return nil }
+    return HostObstacleAvoidanceSolver(
+      hostObstacleRects: obstacles.map { CoreRect($0.integral) },
+      petSize: CoreSize(width: size.width, height: size.height), breathingMargin: 12
+    )
+  }
+
+  func canRoam(from frame: NSRect, to target: NSPoint, wrapping: Bool = false) -> Bool {
+    guard let solver = avoidance(for: frame.size) else { return true }
+    let end = CorePoint(x: round(target.x), y: round(target.y))
+    if wrapping { return solver.allowsLanding(at: end) }
+    return solver.allowsRoaming(from: CorePoint(x: frame.minX, y: frame.minY), to: end)
+  }
+
+  /// Search only the contact strip. Both the standing and seated bounds must
+  /// stay clear throughout the authored descent onto the ledge.
+  func windowSeat(
+    on window: WindowGeometrySnapshot, frame: NSRect, preferredX: CGFloat
+  ) -> (origin: NSPoint, minX: CGFloat, maxX: CGFloat)? {
+    guard window.isOnScreen, !window.isMinimized, !window.isFullscreen else { return nil }
+    let edge = window.frame, screen = window.screenVisibleFrame
+    let edgeLower = ceil(edge.x + 14)
+    let edgeUpper = floor(edge.x + edge.width - 14 - frame.width)
+    guard edgeLower <= edgeUpper else { return nil }
+    let screenIntersectsEdgeX = (edge.x + edge.width > screen.x) && (edge.x < screen.x + screen.width)
+    let lower = screenIntersectsEdgeX ? ceil(max(edgeLower, screen.x)) : edgeLower
+    let upper = screenIntersectsEdgeX ? floor(min(edgeUpper, screen.x + screen.width - frame.width)) : edgeUpper
+    let seatY = round(edge.y + edge.height - primarySeatLocalY - 1.5)
+    let footY = round(edge.y + edge.height - primaryFootLocalY - 1.5)
+    guard lower <= upper, seatY >= screen.y, footY + frame.height <= screen.y + screen.height else { return nil }
+    let size = NSSize(width: frame.width, height: frame.height + footY - seatY)
+    let proposed = CorePoint(x: min(upper, max(lower, round(preferredX))), y: seatY)
+    let strip = CoreRect(x: lower, y: seatY, width: upper - lower + size.width, height: size.height)
+    let x: Double
+    if let solver = avoidance(for: size) {
+      guard let point = solver.resolve(.jump, from: CorePoint(x: frame.minX, y: frame.minY),
+                                       to: proposed, visibleFrame: strip),
+            point.y == seatY, point.x >= lower, point.x <= upper else { return nil }
+      x = point.x
+    } else {
+      x = proposed.x
+    }
+    return (NSPoint(x: x, y: skipsGravityFallAnimationForTesting ? seatY : footY), CGFloat(lower), CGFloat(upper))
+  }
+
+  func clearLanding(
+    at point: NSPoint, for frame: NSRect, within visibleFrame: NSRect? = nil
+  ) -> NSPoint? {
+    guard let solver = avoidance(for: frame.size) else { return point }
+    let target = CorePoint(x: round(point.x), y: round(point.y))
+    if solver.allowsLanding(at: target) { return point }
+    let bounds = visibleFrame ?? NSScreen.screens.first(where: { $0.frame.contains(point) })?.visibleFrame
+      ?? primaryActorPanel?.screen?.visibleFrame ?? BufferWindowController.fallbackVisibleFrame
+    let start = CorePoint(x: frame.minX, y: frame.minY)
+    // Keep contact with the current ledge when only part of it is obstructed.
+    if primaryPerchedOnWindowEdge, let ledge = patrolBoundsOverride {
+      let lower = max(ceil(ledge.minX), bounds.minX)
+      let upper = min(floor(ledge.maxX), bounds.maxX - frame.width)
+      let strip = CoreRect(x: lower, y: target.y, width: upper - lower + frame.width, height: frame.height)
+      if let replacement = solver.resolve(.jump, from: start, to: target, visibleFrame: strip) {
+        return NSPoint(x: replacement.x, y: replacement.y)
+      }
+    }
+    return solver.resolve(.jump, from: start, to: target, visibleFrame: CoreRect(bounds))
+      .map { NSPoint(x: $0.x, y: $0.y) }
+  }
+
+  /// A rescue must be fully on screen even when the previous display vanished.
+  /// Prefer breathing room, then allow touching edges before declaring no space.
+  func clearSpot(in visibleFrames: [NSRect]) -> NSPoint? {
+    guard let frame = primaryActorScreenFrame else { return nil }
+    let obstacles = hostObstacleRects().map { CoreRect($0.integral) }
+    let size = CoreSize(width: frame.width, height: frame.height)
+    let start = CorePoint(x: frame.minX, y: frame.minY)
+    for margin in [12.0, 0.0] {
+      let solver = HostObstacleAvoidanceSolver(hostObstacleRects: obstacles, petSize: size, breathingMargin: margin)
+      for screen in visibleFrames {
+        let target = CorePoint(x: round(screen.maxX - frame.width - 48), y: round(screen.minY + 28))
+        if let point = solver.resolve(.jump, from: start, to: target, visibleFrame: CoreRect(screen)) {
+          return NSPoint(x: point.x, y: point.y)
+        }
+      }
+    }
+    return nil
+  }
+
+  func relocatePetToClearSpot(at origin: NSPoint) {
+    cancelActiveJump()
+    cancelActiveGravityFall()
+    cancelSidePeekWalkOut()
+    rainWalkOrbitAnchor = nil
+    resetPatrolLegDistance()
+    primaryActorPanel?.setFrameOrigin(origin)
+    syncPrimaryHoverCursorIfNeeded(force: true)
+    syncThoughtBubbleAnchorIfNeeded()
+  }
+
+  public func setPrimaryActorOrigin(
+    _ origin: NSPoint, animated: Bool, duration: TimeInterval = 0.22,
+    onArrival: (@MainActor () -> Void)? = nil
+  ) {
     guard let panel = actorPanels[ActorRef.primaryPet.id] else { return }
-    let rounded = NSPoint(x: round(origin.x), y: round(origin.y))
-    guard abs(panel.frame.origin.x - rounded.x) > 0.5 || abs(panel.frame.origin.y - rounded.y) > 0.5 else { return }
+    let desired = NSPoint(x: round(origin.x), y: round(origin.y))
+    let rounded: NSPoint
+    if primaryPerchedOnWindowEdge {
+      guard let safe = clearLanding(at: desired, for: panel.frame), safe.y == desired.y,
+            patrolBoundsOverride.map({ safe.x >= floor($0.minX) && safe.x <= ceil($0.maxX) }) ?? true else { return }
+      rounded = safe
+    } else {
+      rounded = desired
+    }
+    guard canRoam(from: panel.frame, to: rounded, wrapping: !animated) else { return }
+    guard abs(panel.frame.origin.x - rounded.x) > 0.5 || abs(panel.frame.origin.y - rounded.y) > 0.5 else {
+      onArrival?()
+      return
+    }
     if animated && !skipsGravityFallAnimationForTesting {
       NSAnimationContext.runAnimationGroup { ctx in
         ctx.duration = duration
         ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
         panel.animator().setFrameOrigin(rounded)
+      } completionHandler: {
+        if let onArrival { Task { @MainActor in onArrival() } }
       }
     } else {
       panel.setFrameOrigin(rounded)
       if panel.petView.windowOcclusionScreenRect != nil {
         panel.petView.syncWindowOcclusionMask()
       }
+      onArrival?()
     }
   }
 
@@ -1789,23 +2162,21 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     }
   }
 
-  public func triggerReminderRipple(isStrict: Bool) {
-    primaryActorPanel?.triggerReminderRipple(isStrict: isStrict)
-  }
-
-  func triggerReminderPreCue() {
+  func triggerAttentionPreCue() {
     triggerPrimaryJellyImpulse(strength: 0.09)
-    primaryActorPanel?.petView.nudgeReminderGaze()
+    primaryActorPanel?.petView.nudgeAttentionGaze()
     lastSampledMousePoint = nil
     gazeTickDivider = 1
     samplePrimaryLiveGazeIfNeeded()
   }
 
+  var primaryPlaybackIdentity: PlaybackIdentity? { primaryActorPanel?.petView.playbackIdentity }
+  var primaryMountGeneration: UInt64? { primaryActorPanel?.petView.mountGeneration }
+  var presentingMouthPoint: CGPoint? { primaryActorPanel?.petView.mouthScreenPoint }
+
   public var primaryMouthScreenPoint: NSPoint? {
     guard let panel = actorPanels[ActorRef.primaryPet.id], panel.isVisible else { return nil }
-    let frame = panel.frame
-    let canonicalH = frame.height * Self.floatingHeightRatio
-    return NSPoint(x: frame.midX, y: frame.minY + primaryFootLocalY + canonicalH * 0.64)
+    return panel.petView.mouthScreenPoint
   }
 
   public var primaryBellyScreenPoint: NSPoint? {
@@ -1815,61 +2186,31 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     return NSPoint(x: frame.midX, y: frame.minY + primaryFootLocalY + canonicalH * 0.44)
   }
 
-  public func setBufferDropHoverAura(_ active: Bool) {
-    let effective = active && acceptsExternalDropFeed && isActive
-    actorPanels[ActorRef.primaryPet.id]?.setBufferDropHoverAura(effective)
+  public func setDropHoverAura(_ active: Bool) {
+    primaryActorPanel?.petView.setDropHoverAura(active && (acceptsExternalDropFeed || !internalDropTypes.isEmpty) && isActive)
   }
 
-  public func setBufferDropApproach(active: Bool, tsundere: Bool, directionX: CGFloat = 0.0) {
-    let effective = active && acceptsExternalDropFeed && isActive
-    if effective {
-      wakeToHighCadenceIfNeeded()
-    }
-    actorPanels[ActorRef.primaryPet.id]?.setBufferDropApproach(
-      active: effective,
-      tsundere: tsundere,
-      directionX: directionX
-    )
+  public func setApproachStance(_ stance: ApproachStanceSpec?) {
+    let effective = isActive && (acceptsExternalDropFeed || !internalDropTypes.isEmpty) ? stance : nil
+    if effective != nil { wakeToHighCadenceIfNeeded() }
+    primaryActorPanel?.petView.setApproachStance(effective)
   }
 
-  public func triggerBufferEmptyAirPuff() {
-    actorPanels[ActorRef.primaryPet.id]?.triggerBufferEmptyAirPuff()
+  public func emitParticles(_ spec: ProceduralParticleSpec) {
+    primaryActorPanel?.petView.emitParticles(spec)
   }
 
-  public func triggerBufferIngestAura() {
-    actorPanels[ActorRef.primaryPet.id]?.triggerBufferIngestAura()
+  func triggerCelebrationSparks() { emitParticles(.sparks) }
+
+  func revokePresentation(owner: UUID) {
+    primaryActorPanel?.petView.revokePresentation(owner: owner)
   }
 
-  public func triggerBufferPostSwallowFX(tier: BufferBellyFullnessTier) {
-    actorPanels[ActorRef.primaryPet.id]?.triggerBufferPostSwallowFX(tier: tier)
+  func playTimedOverlay(_ spec: AnimatedOverlayEffectSpec, token: LiftSessionToken) {
+    primaryActorPanel?.petView.beginTimedOverlay(spec, token: token)
   }
-
-  public func triggerBufferShakeBuildUp(step: Int) {
-    actorPanels[ActorRef.primaryPet.id]?.triggerBufferShakeBuildUp(step: step)
-  }
-
-  public func triggerBufferSpitRipple() {
-    actorPanels[ActorRef.primaryPet.id]?.triggerBufferSpitRipple()
-  }
-
-  @discardableResult
-  public func triggerBufferBlackHoleVortex(mode: LayeredPetView.BufferBlackHoleVortexMode) -> Bool {
-    let started = actorPanels[ActorRef.primaryPet.id]?.triggerBufferBlackHoleVortex(mode: mode) ?? false
-    if started {
-      wakeToHighCadenceIfNeeded()
-      if tickTimer != nil, !isSystemSuspended, !performanceCadence, needsPerformanceCadence {
-        installStageTimer(lowPower: false)
-      }
-    }
-    return started
-  }
-
-  func triggerCelebrationSparks() {
-    actorPanels[ActorRef.primaryPet.id]?.petView.triggerBufferCelebrationSparks()
-  }
-
-  func clearBufferDropEffects() {
-    actorPanels[ActorRef.primaryPet.id]?.petView.clearBufferDropEffects()
+  func clearDropEffects(owner: UUID? = nil) {
+    actorPanels[ActorRef.primaryPet.id]?.petView.clearDropEffects(owner: owner)
   }
 
   public func triggerPrimaryJellyImpulse(strength: CGFloat = 0.36) {
@@ -2079,7 +2420,6 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
   private var lastHoverWasInsidePanel: Bool = false
   private var lastHoverActorFrame: NSRect = .zero
   private var lastHoverButtons: Int = 0
-  private var lastPointerMonitorEvalAt: CFTimeInterval = 0
   private var localPointerMonitor: Any?
   private var globalPointerMonitor: Any?
 
@@ -2140,8 +2480,9 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     let mouse = NSEvent.mouseLocation
     let pressed = NSEvent.pressedMouseButtons
     let isLeftPressed = (pressed & 1) != 0
+    DesktopPointerRouting.shared.reconcileButtonState(isLeftPressed: isLeftPressed)
     let isAnyPressed = (pressed != 0)
-    let internalDrag = DeliveryEngine.shared.isInternalDragActive
+    let internalDrag = DesktopInputOwnershipController.shared.isInternalDragSessionActive
 
     for (actorId, panel) in actorPanels {
       guard panel.isVisible else { continue }
@@ -2164,17 +2505,8 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
           }
           continue
         }
-        // Coalesce ultra-high-polling mouseMoved events (>120Hz) while staying inside the panel without state changes.
-        if fromPointerMonitor && !force && !buttonsChanged && !frameMoved && inside == lastHoverWasInsidePanel {
-          if (now - lastPointerMonitorEvalAt) < 0.008 {
-            PetPerfLogger.shared.recordMouseEvent(earlyOut: true)
-            continue
-          }
-        }
-        if fromPointerMonitor {
-          PetPerfLogger.shared.recordMouseEvent(earlyOut: false)
-          lastPointerMonitorEvalAt = now
-        }
+        // Crossing a silhouette edge must update click-through on this event.
+        if fromPointerMonitor { PetPerfLogger.shared.recordMouseEvent(earlyOut: false) }
         lastHoverSampleMouse = mouse
         lastHoverWasInsidePanel = inside
         lastHoverActorFrame = panel.frame
@@ -2191,13 +2523,20 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
 
   /// Deterministic test helper driving the exact same live click-through + sculpted cursor sync path
   /// for a caller-specified screen coordinate without depending on hardware mouse position.
+  /// Pressed drag-to-feed samples model an external source by default. Pass nil
+  /// to exercise a plain press or let the real routing owner take precedence.
   @discardableResult
   public func syncPrimaryPointerPassThroughForTesting(
     screenPoint: NSPoint,
     isLeftButtonPressed: Bool = false,
+    dragSource: DesktopInputOwnership? = .externalFileDrag,
     now: TimeInterval = CACurrentMediaTime()
   ) -> (hitInteractive: Bool, ignoresMouseEvents: Bool)? {
     guard let panel = actorPanels[ActorRef.primaryPet.id] else { return nil }
+    let input = DesktopInputOwnershipController.shared
+    let simulatedDrag = isLeftButtonPressed && !input.isPressed && panel.petView.acceptsExternalDropFeed
+      ? dragSource.flatMap(input.beginDrag) : nil
+    defer { if let simulatedDrag { input.release(.mouseUp, generation: simulatedDrag) } }
     let hit = panel.syncMousePassThroughAndCursor(
       screenMouse: screenPoint,
       isLeftButtonPressed: isLeftButtonPressed,
@@ -2351,13 +2690,38 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     }
   }
 
+  private var prewarmedClipSnapshots: [Int: PetPlaybackSessionController.PrewarmedClipSnapshot] = [:]
+
+  func installPrewarmedClips(_ snapshot: PetPlaybackSessionController.PrewarmedClipSnapshot) {
+    guard snapshot.registryRevision == kernel.packRegistry.formAssetsRevision,
+          snapshot.clearGeneration == AnimatedWebPClip.clearGeneration,
+          snapshot.formId == kernel.stateStore.profile.activeFormId else { return }
+    prewarmedClipSnapshots = prewarmedClipSnapshots.filter {
+      $0.value.registryRevision == snapshot.registryRevision
+        && $0.value.clearGeneration == snapshot.clearGeneration
+        && $0.value.formId == snapshot.formId
+    }
+    prewarmedClipSnapshots[snapshot.batchIndex] = snapshot
+    let liveRevision = kernel.packRegistry.formAssetsRevision
+    for panel in actorPanels.values {
+      if panel.petView.playback.globalRegistryRevision != liveRevision {
+        panel.petView.registryDidChange(kernel.packRegistry)
+      }
+      panel.petView.installPrewarmedClips(snapshot)
+    }
+  }
+
   public func clearCachedAssetsAfterPackReload() {
-    clearAllAssetCaches(resync: false)
+    prewarmedClipSnapshots.removeAll()
+    for panel in actorPanels.values { panel.clearAssetCache() }
+    NativeAudioPlayer.shared.invalidateAudioCaches()
   }
 
   public func clearAllAssetCaches(resync: Bool = true) {
+    prewarmedClipSnapshots.removeAll()
     for panel in actorPanels.values {
-      panel.clearAssetCache()
+      if resync { panel.clearAssetCache() }
+      else { panel.petView.registryDidChange(kernel.packRegistry) }
     }
     if resync { kernel.syncActiveStage(stageId) }
   }
@@ -2419,7 +2783,9 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     let desiredY = windowFrame.midY - panelSize * 0.42
     let landY = min(max(vf.minY + 30.0, desiredY), vf.maxY - panelSize - 24.0)
     // Snap panel origin to exact integral screen points to match AppKit NSWindow backing alignment (0.0pt jitter!)
-    let panelOrigin = NSPoint(x: round(landX), y: round(landY))
+    let proposed = NSPoint(x: round(landX), y: round(landY))
+    let frame = NSRect(origin: proposed, size: NSSize(width: panelSize, height: panelSize))
+    let panelOrigin = clearLanding(at: proposed, for: frame, within: vf) ?? primaryActorScreenFrame?.origin ?? proposed
     let renderedH = panelSize * Self.floatingHeightRatio
     let petCenter = NSPoint(
       x: panelOrigin.x + panelSize * 0.5,
@@ -2440,6 +2806,7 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       initialAnchor: .freeDesktop(origin: CorePoint(x: 0, y: 0))
     )
     let panel = actorPanels[ActorRef.primaryPet.id]!
+    panel.petView.setPresentationEnabled(true)
     panel.setRendererMode(.layered25D)
     panel.resetTransientVisualState()
     return panel
@@ -2461,7 +2828,9 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       primary.petView.updateLiveEyes(form?.liveEyes)
       primary.petView.updateLivingIdle(form?.livingIdle, baseDirectories: kernel.packRegistry.prioritizedAssetDirectories)
       primary.setLivingEmotion(primaryLivingEmotionKey)
-      primary.setFrameOrigin(settledOrigin)
+      if let safe = clearLanding(at: settledOrigin, for: primary.frame) {
+        primary.setFrameOrigin(safe)
+      }
       primary.isMouseInteractionSuspended = false
       primary.alphaValue = 1.0
       primary.petView.settleFromFlightOverride(
@@ -2486,6 +2855,7 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       initialAnchor: .freeDesktop(origin: CorePoint(x: origin.x, y: origin.y))
     )
     if let primary = actorPanels[ActorRef.primaryPet.id] {
+      primary.petView.setPresentationEnabled(!isSystemSuspended)
       primary.isMouseInteractionSuspended = true
       primary.ignoresMouseEvents = true
       primary.alphaValue = 0.0
@@ -2506,6 +2876,7 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       initialAnchor: .freeDesktop(origin: CorePoint(x: origin.x, y: origin.y))
     )
     if let primary = actorPanels[ActorRef.primaryPet.id] {
+      primary.petView.setPresentationEnabled(!isSystemSuspended)
       primary.isMouseInteractionSuspended = true
       primary.ignoresMouseEvents = true
       primary.alphaValue = 0.0
@@ -2593,12 +2964,13 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     }
   }
 
-  var onReminderVisibilityChanged: (() -> Void)?
+  var onPresentationVisibilityChanged: (() -> Void)?
 
   public func setActive(_ active: Bool, preferredScreen: NSScreen? = nil) {
     let changed = active != isActive
     isActive = active
-    defer { if changed { onReminderVisibilityChanged?() } }
+    for panel in actorPanels.values { panel.petView.setPresentationEnabled(active && !isSystemSuspended) }
+    defer { if changed { onPresentationVisibilityChanged?() } }
     if active {
       kernel.blackboard.set(.string("desktop"), for: BlackboardKey.stageMode)
       let targetScreen = preferredScreen ?? BufferWindowController.resolveScreenAtMouse()
@@ -2610,7 +2982,10 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       } else if let primary = actorPanels[ActorRef.primaryPet.id] {
         // Relocate onto target display if floating pet is off-screen or on a disconnected monitor
         if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(primary.frame) }) {
-          primary.setFrameOrigin(NSPoint(x: round(vf.maxX - primary.frame.width - 48), y: round(vf.minY + 28)))
+          let target = NSPoint(x: round(vf.maxX - primary.frame.width - 48), y: round(vf.minY + 28))
+          if let safe = clearLanding(at: target, for: primary.frame, within: vf) {
+            primary.setFrameOrigin(safe)
+          }
         }
       }
       for panel in actorPanels.values {
@@ -2628,7 +3003,7 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       dismissPrimaryQuickBeatEvent()
       dismissPrimaryBubble()
       rainWalkOrbitAnchor = nil
-      clearBufferDropEffects()
+      clearDropEffects()
       for panel in actorPanels.values {
         panel.resetTransientVisualState()
         panel.orderOut(nil)
@@ -2655,6 +3030,18 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       packRegistry: kernel.packRegistry,
       initialMode: rendererMode
     )
+    let currentRegistryRevision = kernel.packRegistry.formAssetsRevision
+    let currentClearGeneration = AnimatedWebPClip.clearGeneration
+    let currentFormId = kernel.stateStore.profile.activeFormId
+    if panel.petView.playback.globalRegistryRevision != currentRegistryRevision {
+      panel.petView.registryDidChange(kernel.packRegistry)
+    }
+    for snapshot in prewarmedClipSnapshots.values
+    where snapshot.registryRevision == currentRegistryRevision
+      && snapshot.clearGeneration == currentClearGeneration
+      && snapshot.formId == currentFormId {
+      panel.petView.installPrewarmedClips(snapshot)
+    }
     panel.petView.showsLeftQuickAdd = isPrimary && supportsLeftQuickAdd
     panel.petView.allowsDragPickup = allowsDragPickup
     panel.petView.renderedHeightRatio = Self.floatingHeightRatio
@@ -2693,7 +3080,12 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
           remainingTravel = 0
           return 0
         }
-        panel.setFrameOrigin(NSPoint(x: originX, y: frame.minY))
+        let target = NSPoint(x: originX, y: frame.minY)
+        guard self.canRoam(from: frame, to: target) else {
+          remainingTravel = 0
+          return 0
+        }
+        panel.setFrameOrigin(target)
         remainingTravel = originX - panel.frame.minX
         // Return intended non-zero travel delta so sub-pixel AppKit rounding never triggers a false mid-ledge turnaround.
         return delta
@@ -2744,7 +3136,13 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
         targetY = appliedY
       }
 
-      panel.setFrameOrigin(NSPoint(x: wrapResult.originX, y: targetY))
+      let target = NSPoint(x: wrapResult.originX, y: targetY)
+      guard self.canRoam(from: frame, to: target, wrapping: wrapResult.wrappedExitedLeft != nil) else {
+        remainingTravel = 0
+        self.resetPatrolLegDistance()
+        return 0
+      }
+      panel.setFrameOrigin(target)
       if let exitedLeft = wrapResult.wrappedExitedLeft {
         remainingTravel = 0
         self.desktopRoamLegRemainingPt -= abs(delta)
@@ -2776,6 +3174,10 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     panel.petView.updateLiveEyes(activeForm?.liveEyes)
     panel.petView.updateLivingIdle(activeForm?.livingIdle, baseDirectories: kernel.packRegistry.prioritizedAssetDirectories)
     if isPrimary {
+      panel.petView.onPlaybackCadenceChanged = { [weak self] in
+        guard let self, frameDriver.active, !isSystemSuspended, performanceCadence != needsPerformanceCadence else { return }
+        installStageTimer(lowPower: false)
+      }
       panel.setLivingEmotion(primaryLivingEmotionKey)
       panel.petView.isPerchedOnWindowEdge = primaryPerchedOnWindowEdge
       panel.petView.onOneShotSequenceFinished = { [weak self, weak panel] generation, finishedIntent in
@@ -2802,15 +3204,19 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
         self?.onPrimaryExitCompleted?(gen, target)
       }
     }
-    panel.petView.acceptsInternalBufferCards = isPrimary
+    if isPrimary {
+      panel.petView.playbackEvents = playbackEvents
+      panel.petView.internalDropTypes = internalDropTypes
+      panel.petView.onInternalDrop = { [weak self] in self?.onInternalDrop?($0) ?? false }
+    }
     panel.petView.acceptsExternalDropFeed = isPrimary && acceptsExternalDropFeed
     panel.petView.onExternalDropHoverChanged = { [weak self] hovering in
       guard let self, isPrimary else { return }
-      self.setBufferDropHoverAura(hovering)
-      self.onBufferDropHoverStateChanged?(hovering, DeliveryEngine.shared.isInternalDragActive)
+      self.setDropHoverAura(hovering)
+      self.onDropHoverStateChanged?(hovering, DesktopInputOwnershipController.shared.isInternalDragSessionActive)
     }
-    panel.petView.onExternalDropReceived = { [weak self] text, fileURLs, imageData, screenPt in
-      guard isPrimary else { return false }
+    panel.petView.onExternalDropReceived = { [weak self, weak panel] text, fileURLs, imageData, screenPt in
+      guard isPrimary, panel?.acceptExternalDrop(at: screenPt) == true else { return false }
       return self?.onExternalDropFeed?(text, fileURLs, imageData, screenPt) ?? false
     }
     panel.onTapActorZone = { [weak self] tappedId, clickCount, zone in
@@ -2882,6 +3288,12 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     panel.onDragSample = { [weak self] screenPoint in
       self?.onActorLiftMoved?(actorId, screenPoint)
     }
+    panel.petView.onPickupCancelled = { [weak self] in
+      guard let self, actorId == ActorRef.primaryPet.id else { return }
+      self.smoothedDragVelocity = .zero
+      self.lastDragOriginForVelocity = nil
+      self.onActorPickupCancelled?()
+    }
     panel.onDragEnded = { [weak self] screenPoint in
       self?.onActorPickupDrop?(actorId, screenPoint)
     }
@@ -2898,6 +3310,7 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
 
   public func unmountActor(_ actorId: String) {
     if let panel = actorPanels.removeValue(forKey: actorId) {
+      panel.petView.setPresentationEnabled(false)
       panel.orderOut(nil)
     }
   }
@@ -2923,6 +3336,8 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       targetOrigin = panel.frame.origin
     }
 
+    guard let targetOrigin = clearLanding(at: targetOrigin, for: panel.frame),
+          !animated || canRoam(from: panel.frame, to: targetOrigin) else { return }
     if animated {
       NSAnimationContext.runAnimationGroup { ctx in
         ctx.duration = 0.2
@@ -2935,6 +3350,9 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
 
   public func applyComposedState(_ state: ComposedActorState) {
     guard let panel = actorPanels[state.actorId] else { return }
+    if panel.petView.playback.globalRegistryRevision != kernel.packRegistry.formAssetsRevision {
+      panel.petView.registryDidChange(kernel.packRegistry)
+    }
     wakeToHighCadenceIfNeeded()
     panel.applyComposedState(
       state.applyingPreviewEquipment(from: kernel),
@@ -2942,7 +3360,7 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       attachmentCatalog: kernel.packRegistry.attachments,
       baseDirectories: kernel.packRegistry.prioritizedAssetDirectories
     )
-    if tickTimer != nil, performanceCadence != needsPerformanceCadence {
+    if frameDriver.active, performanceCadence != needsPerformanceCadence {
       installStageTimer(lowPower: false)
     }
   }
@@ -2958,14 +3376,16 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     }
   }
 
-  public var isTimerRunning: Bool { tickTimer != nil }
+  public var isTimerRunning: Bool { frameDriver.active }
   private var isSystemSuspended: Bool = false
 
   public func setSuspendedForSystemSleep(_ suspended: Bool) {
     guard suspended != isSystemSuspended else { return }
     isSystemSuspended = suspended
+    for panel in actorPanels.values { panel.petView.setPresentationEnabled(!suspended) }
     if suspended {
-      clearBufferDropEffects()
+      DesktopPointerRouting.shared.release(.hide)
+      clearDropEffects()
       cancelActiveJump()
       cancelActiveGravityFall()
       hideWindowDropLedgeIndicator()
@@ -2973,6 +3393,7 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       stopTimer()
       onPrimaryStageDeactivatedOrSuspended?()
     } else if isActive {
+      kernel.syncActiveStage(stageId)
       startTimerIfNeeded()
     }
   }
@@ -2982,8 +3403,9 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     guard !frames.isEmpty else { return }
     for panel in actorPanels.values {
       let clamped = SystemLifecycleGuard.clampedOrigin(for: panel.frame, within: frames, inset: 14)
-      if clamped != panel.frame.origin {
-        panel.setFrameOrigin(clamped)
+      if clamped != panel.frame.origin,
+         let safe = clearLanding(at: clamped, for: panel.frame, within: frames.first { $0.contains(clamped) }) {
+        panel.setFrameOrigin(safe)
       }
     }
   }
@@ -2995,13 +3417,10 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     if petView.prefers60HzPlayback { return true }
     return BasicDanceCatalog.performanceIDs.contains(petView.playbackTelemetry.intentId)
   }
-  private var lastStageTickWallTime: TimeInterval = 0
 
   /// Current active tick rate (60Hz performances / 30Hz active / 12Hz calm stationary idle) exposed for power telemetry & unit tests.
-  public var currentStageTickHzForTesting: Double {
-    guard tickTimer != nil else { return 0 }
-    return performanceCadence ? 60 : (isTimerInLowPowerIdleCadence ? 12 : 30)
-  }
+  public var currentStageTickHzForTesting: Double { frameDriver.hz }
+  public var actualStageCommitHz: Double { primaryActorPanel?.petView.actualStageCommitHz ?? 0 }
 
   private func shouldUseLowPowerIdleCadence() -> Bool {
     guard isActive,
@@ -3022,50 +3441,32 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
   private func startTimerIfNeeded() {
     guard !isSystemSuspended else { return }
     installPointerMonitorsIfNeeded()
-    guard tickTimer == nil else { return }
+    guard !frameDriver.active else { return }
     installStageTimer(lowPower: shouldUseLowPowerIdleCadence())
   }
 
   private func wakeToHighCadenceIfNeeded() {
-    guard tickTimer != nil, !isSystemSuspended, isTimerInLowPowerIdleCadence else { return }
+    guard frameDriver.active, !isSystemSuspended, isTimerInLowPowerIdleCadence else { return }
     installStageTimer(lowPower: false)
   }
 
   private func installStageTimer(lowPower: Bool) {
-    tickTimer?.invalidate()
-    tickTimer = nil
-    isTimerInLowPowerIdleCadence = lowPower
-    lastStageTickWallTime = CACurrentMediaTime()
     performanceCadence = needsPerformanceCadence
-    let cadenceHz: Double = performanceCadence ? 60 : (lowPower ? 12 : 30)
-    for panel in actorPanels.values {
-      panel.petView.reportedStageCadenceHz = cadenceHz
-    }
-    let targetDt: TimeInterval = 1.0 / cadenceHz
-    let t = Timer(timeInterval: targetDt, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        let now = CACurrentMediaTime()
-        let elapsed = now - self.lastStageTickWallTime
-        let realDt = self.performanceCadence ? elapsed : min(0.10, max(1.0 / 60.0, elapsed))
-        self.lastStageTickWallTime = now
-        self.syncPrimaryHoverCursorIfNeeded()
-        self.samplePrimaryLiveGazeIfNeeded()
-        self.stepRainWalkOrbitIfNeeded()
-        for panel in self.actorPanels.values {
-          panel.tickRenderer(dt: realDt, blackboard: self.kernel.blackboard)
-        }
-        self.syncThoughtBubbleAnchorIfNeeded()
-        let wantLowPower = self.shouldUseLowPowerIdleCadence()
-        if wantLowPower != self.isTimerInLowPowerIdleCadence || self.performanceCadence != self.needsPerformanceCadence {
-          self.installStageTimer(lowPower: wantLowPower)
-        }
+    isTimerInLowPowerIdleCadence = lowPower && !performanceCadence
+    let hz: Double = performanceCadence ? 60 : (lowPower ? 12 : 30)
+    for panel in actorPanels.values { panel.petView.reportedStageCadenceHz = hz }
+    frameDriver.start(window: primaryActorPanel, hz: hz) { [weak self] dt in
+      guard let self else { return }
+      syncPrimaryHoverCursorIfNeeded()
+      samplePrimaryLiveGazeIfNeeded()
+      stepRainWalkOrbitIfNeeded()
+      for panel in actorPanels.values { panel.tickRenderer(dt: dt, blackboard: kernel.blackboard) }
+      syncThoughtBubbleAnchorIfNeeded()
+      let low = !needsPerformanceCadence && shouldUseLowPowerIdleCadence()
+      if frameDriver.active && (low != isTimerInLowPowerIdleCadence || performanceCadence != needsPerformanceCadence) {
+        installStageTimer(lowPower: low)
       }
     }
-    // 25ms coalescing tolerance in low-power idle lets macOS align timer wakes on Apple Silicon E-cores!
-    t.tolerance = performanceCadence ? 0.001 : (lowPower ? 0.025 : 0.004)
-    RunLoop.main.add(t, forMode: .common)
-    tickTimer = t
   }
 
   /// Drives a phase-locked 2D figure-8 / elliptical tabletop orbit during `#19 action.rain_walk`
@@ -3124,7 +3525,8 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
     let maxY = max(vf.minY + 12.0, vf.maxY - frame.height - 12.0)
     let targetY = round(min(max(anchor.y + dy, vf.minY + 12.0), maxY))
     if abs(frame.origin.x - targetX) > 0.5 || abs(frame.origin.y - targetY) > 0.5 {
-      panel.setFrameOrigin(NSPoint(x: targetX, y: targetY))
+      let target = NSPoint(x: targetX, y: targetY)
+      if canRoam(from: frame, to: target) { panel.setFrameOrigin(target) }
     }
   }
 
@@ -3182,24 +3584,35 @@ public final class DesktopFloatingStageAdapter: StageAdapter {
       onPrimaryPointerProximityChanged?(nextClose)
     }
 
-    // Buffer Charge drag-approach coupling: when dragging an internal card within 230pt of desktop Naiwa,
-    // lock eyes & trigger Eager/Tsundere posture lean before the card even touches the silhouette!
-    let internalDrag = DeliveryEngine.shared.isInternalDragActive && acceptsExternalDropFeed
-    let nextApproach = internalDrag && (isBufferDragApproachingPrimary ? (dist < 270.0) : (dist < 230.0))
-    if nextApproach != isBufferDragApproachingPrimary {
-      isBufferDragApproachingPrimary = nextApproach
+    // Separate enter and leave radii avoid flicker at the boundary.
+    let internalDrag = DesktopInputOwnershipController.shared.isInternalDragSessionActive && !internalDropTypes.isEmpty
+    let nextApproach = internalDrag && (isDragApproachingPrimary ? (dist < 270.0) : (dist < 230.0))
+    if nextApproach != isDragApproachingPrimary {
+      isDragApproachingPrimary = nextApproach
       let dirX = dist > 1.0 ? CGFloat(dx / dist) : 0.0
-      onBufferDropApproachChanged?(nextApproach, true, dirX)
+      onDropApproachChanged?(nextApproach, true, dirX)
     } else if nextApproach {
       // Continuously update eye/body tracking angle toward moving dragged card
       let dirX = dist > 1.0 ? CGFloat(dx / dist) : 0.0
-      onBufferDropApproachChanged?(true, true, dirX)
+      onDropApproachChanged?(true, true, dirX)
+    }
+  }
+
+  /// The kernel retains registered stages even after the runtime stops.
+  /// Keep visibility ownership with the host while disarming the driver and its pending frames.
+  func setControllerPlaybackRunning(_ running: Bool) {
+    guard isActive, !isSystemSuspended, running != frameDriver.active else { return }
+    for panel in actorPanels.values { panel.petView.setPresentationEnabled(running) }
+    if running {
+      kernel.syncActiveStage(stageId)
+      startTimerIfNeeded()
+    } else {
+      stopTimer()
     }
   }
 
   private func stopTimer() {
-    tickTimer?.invalidate()
-    tickTimer = nil
+    frameDriver.stop()
     removePointerMonitors()
   }
 }
@@ -3216,7 +3629,7 @@ public final class WindowParasiteStageAdapter: StageAdapter {
   private let kernel: PetKernel
   private weak var hostWindow: NSWindow?
   private var actorPanels: [String: ActorSlotPanel] = [:]
-  private var tickTimer: Timer?
+  private let frameDriver = StageFrameDriver()
   private var localPointerMonitor: Any?
   private var globalPointerMonitor: Any?
   private var transientResetTask: Task<Void, Never>?
@@ -3233,6 +3646,7 @@ public final class WindowParasiteStageAdapter: StageAdapter {
   public var onActorLiftMoved: ((_ actorId: String, _ screenPoint: NSPoint) -> Void)?
   public var onActorPickupDrop: ((_ actorId: String, _ screenPoint: NSPoint) -> Void)?
   public var onExternalDropFeed: ((_ text: String?, _ fileURLs: [URL], _ imageData: Data?, _ screenPoint: NSPoint) -> Void)?
+  var requestExternalDrop: ((String?, [URL], Data?, NSPoint) -> Bool)?
 
   public var primaryActorScreenFrame: NSRect? {
     guard isActive else { return nil }
@@ -3246,11 +3660,7 @@ public final class WindowParasiteStageAdapter: StageAdapter {
 
   /// Screen-space coordinates of Naiwa's mouth for launching the clay energy droplet trajectory VFX!
   public var primaryMouthScreenPoint: NSPoint? {
-    guard let frame = primaryActorScreenFrame else { return nil }
-    return NSPoint(
-      x: frame.midX - frame.width * 0.04,
-      y: frame.minY + frame.height * 0.61
-    )
+    primaryActorPanel?.petView.mouthScreenPoint
   }
 
   private let choiceTheme: ThemeController
@@ -3278,13 +3688,38 @@ public final class WindowParasiteStageAdapter: StageAdapter {
     }
   }
 
+  private var parasitePrewarmedClipSnapshots: [Int: PetPlaybackSessionController.PrewarmedClipSnapshot] = [:]
+
+  func installPrewarmedClips(_ snapshot: PetPlaybackSessionController.PrewarmedClipSnapshot) {
+    guard snapshot.registryRevision == kernel.packRegistry.formAssetsRevision,
+          snapshot.clearGeneration == AnimatedWebPClip.clearGeneration,
+          snapshot.formId == kernel.stateStore.profile.activeFormId else { return }
+    parasitePrewarmedClipSnapshots = parasitePrewarmedClipSnapshots.filter {
+      $0.value.registryRevision == snapshot.registryRevision
+        && $0.value.clearGeneration == snapshot.clearGeneration
+        && $0.value.formId == snapshot.formId
+    }
+    parasitePrewarmedClipSnapshots[snapshot.batchIndex] = snapshot
+    let liveRevision = kernel.packRegistry.formAssetsRevision
+    for panel in actorPanels.values {
+      if panel.petView.playback.globalRegistryRevision != liveRevision {
+        panel.petView.registryDidChange(kernel.packRegistry)
+      }
+      panel.petView.installPrewarmedClips(snapshot)
+    }
+  }
+
   public func clearCachedAssetsAfterPackReload() {
-    clearAllAssetCaches(resync: false)
+    parasitePrewarmedClipSnapshots.removeAll()
+    for panel in actorPanels.values { panel.clearAssetCache() }
+    NativeAudioPlayer.shared.invalidateAudioCaches()
   }
 
   public func clearAllAssetCaches(resync: Bool = true) {
+    parasitePrewarmedClipSnapshots.removeAll()
     for panel in actorPanels.values {
-      panel.clearAssetCache()
+      if resync { panel.clearAssetCache() }
+      else { panel.petView.registryDidChange(kernel.packRegistry) }
     }
     if resync { kernel.syncActiveStage(stageId) }
   }
@@ -3347,6 +3782,7 @@ public final class WindowParasiteStageAdapter: StageAdapter {
       height: host.frame.height
     )
     mountActor(ActorRef.primaryPet.id, initialAnchor: .hostWindow(frame: coreFrame, edge: dockEdge))
+    primaryActorPanel?.petView.setPresentationEnabled(true)
     attachPanelToHost(actorId: ActorRef.primaryPet.id)
     startTimerIfNeeded()
     applySidePeekRestingState()
@@ -3364,6 +3800,7 @@ public final class WindowParasiteStageAdapter: StageAdapter {
       if let host = hostWindow, panel.parent === host {
         host.removeChildWindow(panel)
       }
+      panel.petView.setPresentationEnabled(false)
       panel.orderOut(nil)
     }
   }
@@ -3402,15 +3839,6 @@ public final class WindowParasiteStageAdapter: StageAdapter {
     }
   }
 
-  public func playFeedChargeReaction() {
-    isDragFeedHovering = false
-    playTransientParasiteIntent("parasite.feedCharge", holdSeconds: 1.55, jellyImpulse: 0.42)
-  }
-
-  public func playSpitBackReaction() {
-    playTransientParasiteIntent("parasite.spitBack", holdSeconds: 1.25, jellyImpulse: 0.28)
-  }
-
   public func playModeChangedReaction(level: InitiativeLevel) {
     let intentId: String
     switch level {
@@ -3421,7 +3849,9 @@ public final class WindowParasiteStageAdapter: StageAdapter {
     playTransientParasiteIntent(intentId, holdSeconds: 1.7, jellyImpulse: level == .silent ? 0.08 : 0.24)
   }
 
-  private func playTransientParasiteIntent(_ intentId: String, holdSeconds: TimeInterval, jellyImpulse: CGFloat) {
+  func resetFeedHover() { isDragFeedHovering = false }
+
+  func playTransientParasiteIntent(_ intentId: String, holdSeconds: TimeInterval, jellyImpulse: CGFloat) {
     guard isActive else { return }
     transientResetTask?.cancel()
     let formId = kernel.stateStore.profile.activeFormId
@@ -3489,6 +3919,18 @@ public final class WindowParasiteStageAdapter: StageAdapter {
       packRegistry: kernel.packRegistry,
       initialMode: rendererMode
     )
+    let currentRegistryRevision = kernel.packRegistry.formAssetsRevision
+    let currentClearGeneration = AnimatedWebPClip.clearGeneration
+    let currentFormId = kernel.stateStore.profile.activeFormId
+    if panel.petView.playback.globalRegistryRevision != currentRegistryRevision {
+      panel.petView.registryDidChange(kernel.packRegistry)
+    }
+    for snapshot in parasitePrewarmedClipSnapshots.values
+    where snapshot.registryRevision == currentRegistryRevision
+      && snapshot.clearGeneration == currentClearGeneration
+      && snapshot.formId == currentFormId {
+      panel.petView.installPrewarmedClips(snapshot)
+    }
     panel.petView.renderedHeightRatio = DesktopFloatingStageAdapter.floatingHeightRatio
     panel.petView.baseVerticalOffset = round(DesktopFloatingStageAdapter.floatingBaseVerticalOffset * petScale)
     panel.applyTheme(currentTheme)
@@ -3498,10 +3940,14 @@ public final class WindowParasiteStageAdapter: StageAdapter {
       guard let self, isPrimary else { return }
       self.setDragFeedHover(hovering)
     }
-    panel.petView.onExternalDropReceived = { [weak self] text, fileURLs, imageData, screenPt in
-      guard let self, isPrimary, let handler = self.onExternalDropFeed else { return false }
-      handler(text, fileURLs, imageData, screenPt)
-      return true
+    panel.petView.onExternalDropReceived = { [weak self, weak panel] text, fileURLs, imageData, screenPt in
+      guard let self, isPrimary, self.onExternalDropFeed != nil || self.requestExternalDrop != nil,
+            panel?.acceptExternalDrop(at: screenPt) == true else { return false }
+      if let handler = self.onExternalDropFeed {
+        handler(text, fileURLs, imageData, screenPt)
+        return true
+      }
+      return self.requestExternalDrop?(text, fileURLs, imageData, screenPt) ?? false
     }
     applyDockedHitInsets(to: panel)
     panel.reassertActiveSpaceBehavior(stationary: false)
@@ -3537,7 +3983,7 @@ public final class WindowParasiteStageAdapter: StageAdapter {
       if let host = self.hostWindow, panel.parent === host {
         host.removeChildWindow(panel)
       }
-      panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 2)
+      panel.level = WindowLayerRole.level(for: .parasiteLifted)
       panel.setMinimumHitX(0.0)
       panel.setMinimumHitY(0.0)
       panel.lockGrabAnchorToScruff()
@@ -3548,6 +3994,10 @@ public final class WindowParasiteStageAdapter: StageAdapter {
     }
     panel.onDragSample = { [weak self] screenPoint in
       self?.onActorLiftMoved?(actorId, screenPoint)
+    }
+    panel.petView.onPickupCancelled = { [weak self, weak panel] in
+      guard let self, let panel, self.isLiftedFromEdge else { return }
+      self.snapBackToHostEdge(actorId: actorId, panel: panel)
     }
     panel.onDragEnded = { [weak self, weak panel] screenPoint in
       guard let self, let panel else { return }
@@ -3598,6 +4048,7 @@ public final class WindowParasiteStageAdapter: StageAdapter {
       if let host = hostWindow, panel.parent === host {
         host.removeChildWindow(panel)
       }
+      panel.petView.setPresentationEnabled(false)
       panel.orderOut(nil)
     }
   }
@@ -3640,6 +4091,9 @@ public final class WindowParasiteStageAdapter: StageAdapter {
 
   public func applyComposedState(_ state: ComposedActorState) {
     guard isActive, let panel = actorPanels[state.actorId] else { return }
+    if panel.petView.playback.globalRegistryRevision != kernel.packRegistry.formAssetsRevision {
+      panel.petView.registryDidChange(kernel.packRegistry)
+    }
     var adapted = state
     // When docked on the right edge, replace front idle with sidePeek; when perched on TOP, use full canonical poses!
     if dockEdge == .right, !isLiftedFromEdge, !state.activeTracks.contains(.foreground), let pose = state.pose,
@@ -3717,20 +4171,23 @@ public final class WindowParasiteStageAdapter: StageAdapter {
     panel.isFloatingPanel = true
     panel.hidesOnDeactivate = false
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-    panel.level = host.level
+    panel.level = WindowLayerRole.level(for: .parasiteDocked(hostLevel: host.level))
     panel.order(.below, relativeTo: host.windowNumber)
     host.addChildWindow(panel, ordered: .below)
   }
 
-  public var isTimerRunning: Bool { tickTimer != nil }
+  public var isTimerRunning: Bool { frameDriver.active }
   private var isSystemSuspended: Bool = false
 
   public func setSuspendedForSystemSleep(_ suspended: Bool) {
     guard suspended != isSystemSuspended else { return }
     isSystemSuspended = suspended
+    for panel in actorPanels.values { panel.petView.setPresentationEnabled(!suspended) }
     if suspended {
+      DesktopPointerRouting.shared.release(.hide)
       stopTimer()
     } else if isActive {
+      kernel.syncActiveStage(stageId)
       startTimerIfNeeded()
     }
   }
@@ -3751,8 +4208,9 @@ public final class WindowParasiteStageAdapter: StageAdapter {
     let mouse = NSEvent.mouseLocation
     let pressed = NSEvent.pressedMouseButtons
     let isLeftPressed = (pressed & 1) != 0
+    DesktopPointerRouting.shared.reconcileButtonState(isLeftPressed: isLeftPressed)
     let isAnyPressed = (pressed != 0)
-    let internalDrag = DeliveryEngine.shared.isInternalDragActive
+    let internalDrag = DesktopInputOwnershipController.shared.isInternalDragSessionActive
     let now = CACurrentMediaTime()
     for panel in actorPanels.values where panel.isVisible {
       if !panel.frame.contains(mouse)
@@ -3805,25 +4263,27 @@ public final class WindowParasiteStageAdapter: StageAdapter {
     guard !isSystemSuspended else { return }
     installPointerMonitorsIfNeeded()
     syncParasitePointerPassThroughAndCursors()
-    guard tickTimer == nil else { return }
-    let dt: TimeInterval = 1.0 / 30.0
-    let t = Timer(timeInterval: dt, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        self.syncParasitePointerPassThroughAndCursors()
-        for panel in self.actorPanels.values {
-          panel.tickRenderer(dt: dt, blackboard: self.kernel.blackboard)
-        }
-      }
+    refreshCadence()
+  }
+
+  public var currentStageTickHzForTesting: Double { frameDriver.hz }
+  public var actualStageCommitHz: Double { primaryActorPanel?.petView.actualStageCommitHz ?? 0 }
+
+  private func refreshCadence() {
+    let hz: Double = actorPanels.values.contains { $0.petView.prefers60HzPlayback } ? 60 :
+      (actorPanels.values.allSatisfy { $0.petView.isCalmStationaryIdleForLowPower } ? 12 : 30)
+    guard hz != frameDriver.hz else { return }
+    for panel in actorPanels.values { panel.petView.reportedStageCadenceHz = hz }
+    frameDriver.start(window: primaryActorPanel, hz: hz) { [weak self] dt in
+      guard let self else { return }
+      syncParasitePointerPassThroughAndCursors()
+      for panel in actorPanels.values { panel.tickRenderer(dt: dt, blackboard: kernel.blackboard) }
+      if frameDriver.active { refreshCadence() }
     }
-    t.tolerance = 0.004
-    RunLoop.main.add(t, forMode: .common)
-    tickTimer = t
   }
 
   private func stopTimer() {
-    tickTimer?.invalidate()
-    tickTimer = nil
+    frameDriver.stop()
     removePointerMonitors()
   }
 }

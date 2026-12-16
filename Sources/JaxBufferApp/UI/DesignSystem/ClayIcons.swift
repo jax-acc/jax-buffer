@@ -1,8 +1,8 @@
 import PetCore
 import SwiftUI
 
-/// Bespoke warm-clay dual-tone illustrated vector icons strictly conforming to
-/// `docs/design/ui-kit-standard.md` Section 5 (round 1.5-1.7pt strokes + warm clay washes).
+/// Bespoke warm-clay dual-tone illustrated vector icons conforming to
+/// the Clay UI Kit iconography style (round 1.5-1.7pt strokes + warm clay washes).
 public enum ClayIcons {}
 
 /// Iconic Naiwa square rounded eye mark (`radius = 28%`).

@@ -94,9 +94,11 @@ public final class WellnessReminderCapabilityModule: PetCapabilityModule {
   @ObservationIgnored private var deliveryTask: Task<Void, Never>?
   @ObservationIgnored private var arrivalTask: Task<Void, Never>?
   @ObservationIgnored private var reminderDance: PetAutonomyController.ReminderDancePlayback?
+  @ObservationIgnored private var activationID: UUID?
   @ObservationIgnored private var danceAvailability = BasicDanceCatalog.Availability()
   @ObservationIgnored private var hiddenRestoreTask: Task<Void, Never>?
   @ObservationIgnored private var activeExperience: UUID?
+  @ObservationIgnored private var suspension = CapabilitySuspension()
   @ObservationIgnored private var suspended = false
   @ObservationIgnored private var wakeAt: Date?
   @ObservationIgnored private var disabledHintCache: (loaded: Bool, value: String?) = (false, nil)
@@ -149,6 +151,7 @@ public final class WellnessReminderCapabilityModule: PetCapabilityModule {
             moduleId: descriptor.id, packDirectory: directory, sceneScripts: Self.pluginSceneScripts
           ) else { return }
     runtimeContext = context
+    activationID = context.playbackActivation(for: descriptor.id)
     storageURL = context.dataDirectory(for: descriptor.id).appendingPathComponent("reminders.json")
     loadFromDiskOrSeedDefaults()
     rolloverDayIfNeeded()
@@ -169,6 +172,8 @@ public final class WellnessReminderCapabilityModule: PetCapabilityModule {
   public func deactivate(context: CapabilityRuntimeContext) {
     guard isActive else { return }
     isActive = false
+    suspension = CapabilitySuspension()
+    suspended = false
     disabledHintCache = (false, nil)
     PetChoiceBubbleController.shared.onStorySlotReleased = nil
     context.autonomyController?.clearReminderCompletion()
@@ -181,7 +186,12 @@ public final class WellnessReminderCapabilityModule: PetCapabilityModule {
     deliveryTask = nil
     arrivalTask?.cancel()
     arrivalTask = nil
+    if let activationID, let view = context.floatingStage.primaryActorPanel?.petView,
+       view.playbackIdentity?.ownerActivationID == activationID, let autonomy = context.autonomyController {
+      autonomy.exitPluginIntentForUnload(ownedIntents: [autonomy.currentPrimaryIntent])
+    }
     cancelReminderDance()
+    activationID = nil
     deliveryCoordinator.reset()
     PetChoiceBubbleController.shared.dismissReminderCard()
     if activeExperience != nil {
@@ -771,7 +781,7 @@ extension WellnessReminderCapabilityModule {
     guard s.currentIntent == "idle.front", !s.isMidairLocked, !s.isTransitionLocked,
           !s.isInteractingOrThinking, !s.isFullscreenOrMeeting, !s.isGamingApp,
           !s.isMiniGameActive, !s.isSilentMode, !s.isPetHidden, s.activeCardKind == .none else { return }
-    context.floatingStage.triggerReminderPreCue()
+    context.floatingStage.triggerAttentionPreCue()
   }
 
   private func scheduleDelivery() {
@@ -833,7 +843,8 @@ extension WellnessReminderCapabilityModule {
       }
     }
     let live = context.arbitrationSnapshot()
-    let requiresDance = deliveryCoordinator.pendingCount > 0 && !playablePerformances(in: context).isEmpty
+    let catalog = danceAvailability.state(in: context.kernel.packRegistry, formId: context.kernel.stateStore.profile.activeFormId)
+    let requiresDance = deliveryCoordinator.pendingCount > 0 && catalog != .empty
     switch deliveryCoordinator.advance(live, at: now, requiresDance: requiresDance) {
     case .wait: break
     case .requestIdle: context.autonomyController?.exitPerformanceForReminder()
@@ -900,6 +911,13 @@ extension WellnessReminderCapabilityModule {
     let available = playablePerformances(in: context)
     let intent = batch.items.first?.rule.kind == .water && available.contains(BasicDanceCatalog.water)
       ? BasicDanceCatalog.water : available.subtracting([BasicDanceCatalog.water]).randomElement()
+    if intent == nil, !batch.completedDance,
+       danceAvailability.state(in: context.kernel.packRegistry, formId: context.kernel.stateStore.profile.activeFormId) == .validating,
+       available.isEmpty {
+      deliveryCoordinator.requeueForeground()
+      scheduleDelivery()
+      return
+    }
     if intent == nil && !batch.completedDance {
       showCard(batch, context: context)
       return
@@ -915,7 +933,7 @@ extension WellnessReminderCapabilityModule {
       showCard(batch, context: context)
       return
     }
-    guard let intent, let playback = context.autonomyController?.startReminderDance(intent) else {
+    guard let intent, let playback = context.autonomyController?.startReminderDance(intent, owner: activationID) else {
       deliveryCoordinator.requeueForeground()
       scheduleDelivery()
       return
@@ -946,7 +964,7 @@ extension WellnessReminderCapabilityModule {
       let strength: CGFloat = batch.strict ? 0.34 : (batch.items[0].rule.kind == .stretch ? 0.30 : 0.24)
       stage.dismissPrimaryBubble()
       stage.triggerPrimaryJellyImpulse(strength: strength)
-      stage.triggerReminderRipple(isStrict: batch.strict)
+      stage.emitParticles(.attentionRipple(emphasized: batch.strict))
       let audible = context.settingsStore.settings.petPolicy.initiativeLevel != .silent
       if audible { playReminderFoley(.qbeBead) }
       if batch.strict {
@@ -1082,5 +1100,25 @@ extension WellnessReminderCapabilityModule {
     hiddenRestoreTask?.cancel()
     hiddenRestoreTask = nil
     if deliveryCoordinator.takeHiddenRestoration() { runtimeContext?.floatingStage.setActive(false) }
+  }
+}
+
+extension WellnessReminderCapabilityModule: WindowPresentationCapability, SystemLifecycleObservingCapability,
+  NaturalCommandHandlingCapability {
+  public var windowRoute: String { PetHubRouteId.reminderDashboard }
+  public var routeAlias: String { "reminder" }
+
+  public func handleLifecycle(_ event: CapabilityLifecycleEvent) {
+    guard let paused = suspension.update(event), event != .willUnload else { return }
+    if paused { handleSystemWillSleep() } else { handleSystemDidWake() }
+  }
+
+  public func handleNaturalCommand(_ input: String) -> String? {
+    NaturalReminderParser.parse(input).flatMap(handleNaturalReminder)
+  }
+
+  public func disabledCommandResponse(_ input: String) -> String? {
+    guard !isActive else { return nil }
+    return handleNaturalCommand(input)
   }
 }

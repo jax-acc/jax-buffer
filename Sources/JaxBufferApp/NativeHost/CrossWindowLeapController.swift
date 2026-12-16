@@ -139,10 +139,14 @@ public final class CrossWindowLeapController {
   private var fxPanel: NSPanel?
   private var fxView: LeapFXOverlayView?
   private weak var flyingActorPanel: ActorSlotPanel?
-  private var timer: Timer?
+  private let driver = StageFrameDriver()
+  private var generation: UInt64 = 0
+  private var drawToken: CrossWindowDrawToken?
+  private var originalActorLevel: NSWindow.Level = .floating
+  private var originalActorState: (origin: CGPoint, alpha: CGFloat, visible: Bool, ignoresMouse: Bool)?
 
   private var startMediaTime: CFTimeInterval = 0
-  private var lastMediaTime: CFTimeInterval = 0
+  private var preparing = false
   private var elapsed: CGFloat = 0
   private var screenFrame: NSRect = .zero
   private var startScreen: NSPoint = .zero
@@ -197,8 +201,11 @@ public final class CrossWindowLeapController {
   ) {
     teardown()
 
-    let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(startScreen) || $0.frame.contains(landing.petCenterScreen) })
-      ?? NSScreen.main ?? NSScreen.screens.first!
+    guard let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(startScreen) || $0.frame.contains(landing.petCenterScreen) })
+      ?? NSScreen.main ?? NSScreen.screens.first else { onCancelled?(); return }
+    let epoch = generation
+    originalActorLevel = actorPanel.level
+    originalActorState = (actorPanel.frame.origin, actorPanel.alphaValue, actorPanel.isVisible, actorPanel.ignoresMouseEvents)
     let sf = targetScreen.frame
     self.screenFrame = sf
     self.startScreen = startScreen
@@ -213,19 +220,46 @@ public final class CrossWindowLeapController {
     let horizontalSpan = hypot(endLocal.x - startLocal.x, endLocal.y - startLocal.y)
     self.apexLift = min(210, max(125, horizontalSpan * 0.46))
 
-    let loadImg: (String, String) -> NSImage? = { primary, fallback in
-      if let url = packRegistry.resolveSafeVisualURL(named: primary), let img = NSImage(contentsOf: url) {
-        return img
-      }
-      if let url = packRegistry.resolveSafeVisualURL(named: fallback), let img = NSImage(contentsOf: url) {
-        return img
-      }
-      return nil
-    }
+    didSettleActor = false
+    preparing = true
+    onCancelledCallback = onCancelled
     let poses = spriteOverride ?? restingForm.flatMap(LeapSpriteOverride.declared)
+    var urls: [String: URL] = [:]
+    if let poses {
+      for name in Set([poses.idle, poses.restingIdle, poses.crouch, poses.launch, poses.apex,
+                       poses.land, poses.rise, poses.settle]) {
+        urls[name] = packRegistry.resolveSafeVisualURL(named: name)
+      }
+    }
+    let mount = actorPanel.petView.mountGeneration
+    actorPanel.petView.prepareFlightSprites(urls) { [weak self, weak actorPanel] images in
+      guard let self, generation == epoch, preparing else { return }
+      guard let actorPanel, actorPanel === flyingActorPanel, actorPanel.petView.mountGeneration == mount,
+            NSScreen.screens.contains(where: { $0.frame == sf }) else { teardown(); return }
+      preparing = false
+      beginFlight(actorPanel: actorPanel, epoch: epoch, poses: poses, images: images,
+                  calibrationImage: calibrationImage, restingForm: restingForm, packRegistry: packRegistry,
+                  onActorTakeoffCommitted: onActorTakeoffCommitted, onTakeoff: onTakeoff,
+                  onLandingImpact: onLandingImpact, onActorSettledInPlace: onActorSettledInPlace)
+    }
+    // Clearing the asset generation can discard pending cache completions.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+      guard let self, generation == epoch, preparing else { return }
+      teardown()
+    }
+  }
+
+  private func beginFlight(
+    actorPanel: ActorSlotPanel, epoch: UInt64, poses: LeapSpriteOverride?, images: [String: NSImage],
+    calibrationImage: NSImage?, restingForm: FormManifest?, packRegistry: PackRegistry,
+    onActorTakeoffCommitted: @escaping @MainActor () -> Void,
+    onTakeoff: @escaping @MainActor () -> Void, onLandingImpact: @escaping @MainActor () -> Void,
+    onActorSettledInPlace: @escaping @MainActor (NSImage?) -> Void
+  ) {
+    let sf = screenFrame
     func frame(_ key: KeyPath<LeapSpriteOverride, String>, fallback: KeyPath<LeapSpriteOverride, String>) -> NSImage? {
       guard let poses else { return calibrationImage }
-      return loadImg(poses[keyPath: key], poses[keyPath: fallback])
+      return images[poses[keyPath: key]] ?? images[poses[keyPath: fallback]] ?? calibrationImage
     }
     imgIdle = frame(\.idle, fallback: \.restingIdle)
     imgRestingIdle = frame(\.restingIdle, fallback: \.idle)
@@ -235,6 +269,9 @@ public final class CrossWindowLeapController {
     imgLand = frame(\.land, fallback: \.idle)
     imgRise = frame(\.rise, fallback: \.idle)
     imgSettle = frame(\.settle, fallback: \.idle)
+
+    guard imgIdle != nil, imgCrouch != nil, imgLaunch != nil, imgApex != nil, imgLand != nil,
+          imgRise != nil, imgSettle != nil, imgRestingIdle != nil else { teardown(); return }
 
     // 1. FX-only underlay (sits directly BELOW flyingActorPanel, NEVER draws the pet sprite!)
     landingCenterOffset = 0
@@ -253,7 +290,7 @@ public final class CrossWindowLeapController {
       defer: false
     )
     fp.isFloatingPanel = true
-    fp.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
+    fp.level = WindowLayerRole.level(for: .crossWindowLeapFX)
     fp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     fp.backgroundColor = .clear
     fp.isOpaque = false
@@ -272,7 +309,7 @@ public final class CrossWindowLeapController {
     let startOrigin = panelOrigin(forPetCenterScreen: startScreen, panelSize: actorPanel.frame.size)
     actorPanel.petView.resetTransientVisualState()
     actorPanel.ignoresMouseEvents = true
-    actorPanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
+    actorPanel.level = WindowLayerRole.level(for: .crossWindowLeapActor)
     actorPanel.setFrameOrigin(startOrigin)
     actorPanel.alphaValue = 1.0
     actorPanel.petView.flightOverride = LayeredPetView.FlightFrameOverride(
@@ -297,39 +334,23 @@ public final class CrossWindowLeapController {
     self.onTakeoffCallback = onTakeoff
     self.onLandingCallback = onLandingImpact
     self.onActorSettledCallback = onActorSettledInPlace
-    self.onCancelledCallback = onCancelled
 
-    var started = false
-    let beginMotion: @MainActor () -> Void = { [weak self, weak actorPanel] in
-      guard let self, let actorPanel, !started, self.flyingActorPanel === actorPanel else { return }
-      started = true
-      TransitionDiagnostics.shared.log("leap.takeoffCommitted", "hiding in-window pet and starting 60fps single-window leap")
+    drawToken = actorPanel.petView.notifyAfterNextDraw(generation: epoch) { [weak self, weak actorPanel] drawn in
+      guard let self, let actorPanel, flyingActorPanel === actorPanel, drawToken == drawn,
+            generation == drawn.generation, actorPanel.windowNumber == drawn.windowNumber else { return }
+      drawToken = nil
+      TransitionDiagnostics.shared.log("leap.takeoffCommitted", "confirmed actor window draw")
       onActorTakeoffCommitted()
-      let now = CACurrentMediaTime()
-      self.startMediaTime = now
-      self.lastMediaTime = now
-      let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-        Task { @MainActor [weak self] in
-          guard let self else { return }
-          let cur = CACurrentMediaTime()
-          let realDt = CGFloat(min(0.05, max(0.001, cur - self.lastMediaTime)))
-          self.lastMediaTime = cur
-          self.elapsed = CGFloat(cur - self.startMediaTime)
-          self.step(dt: realDt)
-        }
+      guard generation == epoch, flyingActorPanel === actorPanel else { return }
+      startMediaTime = CACurrentMediaTime()
+      driver.start(window: actorPanel, hz: 60) { [weak self] dt in
+        guard let self, self.generation == epoch else { return }
+        self.elapsed = CGFloat(CACurrentMediaTime() - self.startMediaTime)
+        self.step(dt: min(0.05, max(0.001, dt)))
       }
-      RunLoop.main.add(t, forMode: .common)
-      self.timer = t
-    }
-
-    // Confirm ActorSlotPanel's first takeoff frame is drawn + 1 VSync before hiding the in-window pet
-    actorPanel.petView.notifyAfterNextDraw {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
-        beginMotion()
-      }
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-      beginMotion()
+    } onCancel: { [weak self] in
+      guard let self, self.generation == epoch else { return }
+      self.teardown()
     }
   }
 
@@ -403,9 +424,9 @@ public final class CrossWindowLeapController {
       // so there is ZERO level change at landing!
       if !didLowerWindowLevel && t > 0.55 {
         didLowerWindowLevel = true
-        let normalLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+        let normalLevel = originalActorLevel
         actorPanel.level = normalLevel
-        fxPanel?.level = NSWindow.Level(rawValue: normalLevel.rawValue - 1)
+        fxPanel?.level = WindowLayerRole.level(for: .crossWindowLeapLandingFX(actorLevel: normalLevel))
       }
 
       let sx = startScreen.x + (endScreen.x - startScreen.x) * t
@@ -530,7 +551,7 @@ public final class CrossWindowLeapController {
         didSettleActor = true
         fv.shadowAlpha = 0
         actorPanel.ignoresMouseEvents = false
-        actorPanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+        actorPanel.level = originalActorLevel
         TransitionDiagnostics.shared.log(
           "leap.inPlaceSettle",
           "elapsed=\(String(format: "%.3f", elapsed)) origin=(\(endPanelOrigin.x),\(endPanelOrigin.y)) windowHandoffs=0"
@@ -574,8 +595,7 @@ public final class CrossWindowLeapController {
     if fxPanel != nil {
       TransitionDiagnostics.shared.log("leap.fxTeardown", "fx_only_underlay_closed_pet_untouched")
     }
-    timer?.invalidate()
-    timer = nil
+    driver.stop()
     fxPanel?.orderOut(nil)
     fxPanel = nil
     fxView = nil
@@ -586,8 +606,11 @@ public final class CrossWindowLeapController {
     if fxPanel != nil {
       TransitionDiagnostics.shared.log("leap.teardown", "cancelled_or_reset")
     }
-    timer?.invalidate()
-    timer = nil
+    generation &+= 1
+    preparing = false
+    if let drawToken { flyingActorPanel?.petView.cancelDraw(drawToken) }
+    drawToken = nil
+    driver.stop()
     let cancelled = onCancelledCallback
     onTakeoffCallback = nil
     onLandingCallback = nil
@@ -595,9 +618,15 @@ public final class CrossWindowLeapController {
     onCancelledCallback = nil
     if let actorPanel = flyingActorPanel, !didSettleActor {
       actorPanel.petView.flightOverride = nil
-      actorPanel.ignoresMouseEvents = false
-      actorPanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+      actorPanel.level = originalActorLevel
+      if let state = originalActorState {
+        if !state.visible { actorPanel.orderOut(nil) }
+        actorPanel.setFrameOrigin(state.origin)
+        actorPanel.alphaValue = state.alpha
+        actorPanel.ignoresMouseEvents = state.ignoresMouse
+      }
     }
+    originalActorState = nil
     fxPanel?.orderOut(nil)
     fxPanel = nil
     fxView = nil

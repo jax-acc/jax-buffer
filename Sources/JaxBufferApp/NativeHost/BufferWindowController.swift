@@ -13,12 +13,14 @@ public final class JaxBufferPanel: NSPanel {
   public override var canBecomeKey: Bool { true }
   public override var canBecomeMain: Bool { false }
 
+  weak var previewProvider: (any QLPreviewPanelDataSource & QLPreviewPanelDelegate)?
+
   public nonisolated override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
 
   public nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
     MainActor.assumeIsolated {
-      panel.dataSource = AttachmentQuickLookController.shared
-      panel.delegate = AttachmentQuickLookController.shared
+      panel.dataSource = previewProvider
+      panel.delegate = previewProvider
     }
   }
 
@@ -38,7 +40,7 @@ public final class JaxBufferPanel: NSPanel {
   public func reassertActiveSpaceBehavior() {
     isFloatingPanel = true
     hidesOnDeactivate = false
-    level = .floating
+    level = WindowLayerRole.mainHub.level
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
   }
 }
@@ -57,16 +59,12 @@ public final class BufferWindowController: NSObject, NSWindowDelegate {
   private let inspectorModel: PetInspectorModel
   private let settingsStore: SettingsStore
   private let capabilityRegistry: CapabilityRegistry?
-  private static let capabilityRouteAliases = [
-    "buffer": PetHubRouteId.bufferCharge,
-    "reminder": PetHubRouteId.reminderDashboard,
-    "game": PetHubRouteId.miniGameHub,
-    "ai": PetHubRouteId.aiChat,
-  ]
+  var activeRoute: String { inspectorModel.activeTab }
+  private var windowRoutes: [any WindowPresentationCapability] { capabilityRegistry?.windowRoutes ?? [] }
   private var userMovedWindow: Bool = false
   private var isProgrammaticMove: Bool = false
-  private var savedCompactFrameBeforeGameExpand: NSRect?
-  private var isExpandedForMiniGame: Bool = false
+  private var savedCompactFrameBeforeExpansion: NSRect?
+  private var isExpandedForCanvas: Bool = false
 
   init(
     settingsStore: SettingsStore,
@@ -116,6 +114,7 @@ public final class BufferWindowController: NSObject, NSWindowDelegate {
       floatingStage: floatingStage,
       autonomyController: autonomyController
     )
+    model.capabilityRegistry = capabilityRegistry
     self.inspectorModel = model
 
     weak var owner: BufferWindowController?
@@ -189,7 +188,7 @@ public final class BufferWindowController: NSObject, NSWindowDelegate {
 
   public var activeInspectorTab: String {
     let active = inspectorModel.activeTab
-    return Self.capabilityRouteAliases.first { $0.value == active }?.key ?? active
+    return windowRoutes.first { $0.windowRoute == active }?.routeAlias ?? active
   }
 
   public func scrollInspectorTo(_ anchorId: String?) {
@@ -200,7 +199,7 @@ public final class BufferWindowController: NSObject, NSWindowDelegate {
   /// retaining backward-compatible aliases for legacy/diagnostic callers.
   public func selectInspectorTab(_ tabId: String) {
     let devEnabled = settingsStore.settings.general.developerDebugMode
-    let route = Self.capabilityRouteAliases[tabId] ?? tabId
+    let route = windowRoutes.first { $0.routeAlias == tabId }?.windowRoute ?? tabId
     switch route {
     case "companion", "chat":
       inspectorModel.activeTab = "companion"
@@ -314,29 +313,29 @@ public final class BufferWindowController: NSObject, NSWindowDelegate {
       panel.orderFrontRegardless()
       panel.makeKey()
     }
-    refreshMiniGameWindowVisibility()
+    refreshCanvasWindowVisibility()
   }
 
-  func refreshMiniGameWindowVisibility() {
-    inspectorModel.isMiniGameWindowVisible = panel.isVisible && panel.isOnActiveSpace && !NSApp.isHidden
-    if inspectorModel.activeTab == PetHubRouteId.miniGameHub {
+  func refreshCanvasWindowVisibility() {
+    inspectorModel.isHostWindowVisible = panel.isVisible && panel.isOnActiveSpace && !NSApp.isHidden
+    if capabilityRegistry?.windowLayout(for: inspectorModel.activeTab) == .canvas {
       panel.maxSize = CGSize(width: 1600, height: 1200)
-    } else if !isExpandedForMiniGame {
+    } else if !isExpandedForCanvas {
       panel.maxSize = ClayMetrics.windowMaxSize
     }
   }
 
-  /// Smoothly expands the floating window for Mini-Game Large / Giant canvas modes and restores
-  /// the user's compact frame when returning to Standard or leaving the Mini-Game tab.
-  public func applyMiniGameCanvasExpansion(targetSize: CGSize?, animated: Bool = true) {
+  /// Smoothly expands the floating window for large canvas modes and restores
+  /// the user's compact frame when returning to Standard or leaving the canvas tab.
+  public func applyCanvasExpansion(targetSize: CGSize?, animated: Bool = true) {
     let screen = panel.screen ?? screenAtMouse()
     let vf = screen?.visibleFrame ?? Self.fallbackVisibleFrame
 
     if let targetSize {
-      if !isExpandedForMiniGame {
-        savedCompactFrameBeforeGameExpand = panel.frame
+      if !isExpandedForCanvas {
+        savedCompactFrameBeforeExpansion = panel.frame
       }
-      isExpandedForMiniGame = true
+      isExpandedForCanvas = true
       panel.maxSize = CGSize(width: 1600, height: 1200)
 
       let w = round(min(max(targetSize.width, ClayMetrics.windowMinSize.width), vf.width - 48))
@@ -356,11 +355,11 @@ public final class BufferWindowController: NSObject, NSWindowDelegate {
         isProgrammaticMove = false
       }
     } else {
-      let restoreFrame = savedCompactFrameBeforeGameExpand
-      let wasExpanded = isExpandedForMiniGame
-      isExpandedForMiniGame = false
-      savedCompactFrameBeforeGameExpand = nil
-      if inspectorModel.activeTab == PetHubRouteId.miniGameHub {
+      let restoreFrame = savedCompactFrameBeforeExpansion
+      let wasExpanded = isExpandedForCanvas
+      isExpandedForCanvas = false
+      savedCompactFrameBeforeExpansion = nil
+      if capabilityRegistry?.windowLayout(for: inspectorModel.activeTab) == .canvas {
         panel.maxSize = CGSize(width: 1600, height: 1200)
       } else {
         panel.maxSize = ClayMetrics.windowMaxSize
@@ -380,7 +379,7 @@ public final class BufferWindowController: NSObject, NSWindowDelegate {
 
   public func hide(animated: Bool = true) {
     ClayHoverTooltipController.shared.hideAll()
-    inspectorModel.isMiniGameWindowVisible = false
+    inspectorModel.isHostWindowVisible = false
     inspectorModel.setPollingActive(false)
     guard panel.isVisible else { return }
     if animated {
@@ -590,9 +589,10 @@ final class PetInspectorModel {
   private var snapshotToken: UUID?
   private var pollTimer: Timer?
 
+  weak var capabilityRegistry: CapabilityRegistry?
   var activeTab: String = "companion"
   var lastWorkspaceTab: String = "companion"
-  var isMiniGameWindowVisible = false
+  var isHostWindowVisible = false
   var scrollToAnchorId: String? = nil
   var selectedStateCategory: PetStateCategory = .all
   var selectedTraceCategory: CausalTraceCategory = .all
@@ -737,7 +737,7 @@ final class PetInspectorModel {
 
   func refreshLiveTelemetry() {
     let isDevTab = (activeTab == "studio" || activeTab == "whitebox")
-    let isAIChatTab = (activeTab == PetHubRouteId.aiChat)
+    let isConversationTab = (capabilityRegistry?.windowLayout(for: activeTab) == .conversation)
 
     if let stage = floatingStage {
       assignIfChanged(\.desktopPetVisible, stage.isActive)
@@ -794,7 +794,7 @@ final class PetInspectorModel {
         }
       }
 
-      if isAIChatTab || activeTab == "settings" || isDevTab {
+      if isConversationTab || activeTab == "settings" || isDevTab {
         let cfg = a.brainConfig
         let profile = cfg.resolvedActiveProfile
         assignIfChanged(\.brainEnabled, cfg.enabled)
@@ -1199,13 +1199,9 @@ private struct PetCompanionWindowView: View {
             .padding(.bottom, 8)
         }
 
-        if inspector.activeTab == PetHubRouteId.miniGameHub {
+        if capabilityRegistry?.windowLayout(for: inspector.activeTab) == .canvas {
           tabContent
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .onChange(of: inspector.isMiniGameWindowVisible, initial: true) { _, visible in
-              miniGameModule?.setViewVisible(visible)
-            }
-            .onDisappear { miniGameModule?.setViewVisible(false) }
         } else {
           ScrollViewReader { proxy in
             ScrollView {
@@ -1242,8 +1238,15 @@ private struct PetCompanionWindowView: View {
       case "whitebox" where developerModeEnabled:
         whiteboxTabContent
       default:
-        if let view = capabilityRegistry?.makeTabView(for: inspector.activeTab) {
+        let route = inspector.activeTab
+        if let view = capabilityRegistry?.makeTabView(for: route) {
           view
+            .id(route)
+            .onChange(of: inspector.isHostWindowVisible, initial: true) { _, visible in
+              let frame = visible ? capabilityRegistry?.context.hostWindowProvider?()?.frame : nil
+              capabilityRegistry?.presentWindow(route: route, visible: visible, frame: frame)
+            }
+            .onDisappear { capabilityRegistry?.presentWindow(route: route, visible: false, frame: nil) }
         } else {
           companionTabContent
         }
@@ -1254,15 +1257,11 @@ private struct PetCompanionWindowView: View {
     .padding(.bottom, ClayMetrics.horizontalPadding)
   }
 
-  private var miniGameModule: MiniGameCapabilityModule? {
-    capabilityRegistry?.module(id: CapabilityModuleId.miniGame) as? MiniGameCapabilityModule
-  }
-
   // ImageRenderer can render the same SwiftUI tab contents without WindowServer.
   // ScrollView and the AppKit titlebar are captured by the native diagnostic.
   func tabContentSnapshot(size: CGSize) -> some View {
     Group {
-      if inspector.activeTab == PetHubRouteId.miniGameHub {
+      if capabilityRegistry?.windowLayout(for: inspector.activeTab) == .canvas {
         tabContent
       } else {
         tabContent.fixedSize(horizontal: false, vertical: true)
@@ -1735,7 +1734,7 @@ private struct PetCompanionWindowView: View {
       }
     }
 
-    // 2. System & Developer Mode Toggle (AI Chat settings now live cleanly inside the pluggable AI Chat module!)
+    // 2. System & Developer Mode Toggle
     VStack(alignment: .leading, spacing: 8) {
       ClaySectionHeader("系统与调试", theme: theme)
       VStack(spacing: ClayMetrics.settingRowSpacing) {

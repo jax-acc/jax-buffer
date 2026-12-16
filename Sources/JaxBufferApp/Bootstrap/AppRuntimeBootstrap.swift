@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import PetCore
 import SettingsDomain
 
@@ -25,16 +26,56 @@ public final class AppRuntimeBootstrap {
 
   var onThemeApplied: ((UIThemeManifest) -> Void)?
   var onScreenParametersRescue: (() -> Void)?
-  private var settingsObserver: UUID?
-  private let isDiagnosticRun: Bool
+  private struct PrewarmKey: Equatable {
+    let formId: String
+    let registryRevision: UInt64
+    let clearGeneration: UInt64
+    let effectURIs: [String]
+  }
 
-  init(forDiagnostics: Bool = false) {
+  private var settingsObserver: UUID?
+  private var kernelSnapshotObserver: UUID?
+  private var lastPrewarmedKey: PrewarmKey?
+  private var deferredLargeBatchKey: PrewarmKey?
+  private var prewarmScheduled = false
+  private var pendingForcePrewarm = false
+  private var pendingLargeBatchOnly = false
+  private var isRuntimeActive = false
+  private var runtimeGeneration: UInt64 = 0
+  private let pressureObserverId = UUID()
+  private let pressureMonitor: SystemMemoryPressureMonitor
+  private let activePrewarmSerial = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+  private let isDiagnosticRun: Bool
+  private let enablesActiveFormPrewarm: Bool
+  private(set) var prewarmLaunchCountForTesting = 0
+  var hasDeferredLargeBatchForTesting: Bool { deferredLargeBatchKey != nil }
+
+  var isCommandInputReady: Bool { aiChatModule.isReadyForChat }
+  var waterPerformanceMenuTitle: String { reminderModule.isActive ? "体验喝水提醒" : "看看奶蛙递水" }
+
+  func playMenuPerformance(_ intent: String, source: String) {
+    if !floatingStage.isActive { floatingStage.setActive(true) }
+    if intent == BasicDanceCatalog.water, reminderModule.isActive {
+      reminderModule.triggerRuleTestNow(id: "preset.water")
+    } else {
+      autonomyController.triggerManualState(intent, source: source, suppressThought: false)
+    }
+  }
+
+  init(
+    forDiagnostics: Bool = false,
+    enableActiveFormPrewarm: Bool? = nil,
+    pressureMonitor: SystemMemoryPressureMonitor = .shared
+  ) {
     self.isDiagnosticRun = forDiagnostics
+    self.enablesActiveFormPrewarm = enableActiveFormPrewarm ?? !forDiagnostics
+    self.pressureMonitor = pressureMonitor
     let persistence: any SettingsPersistence = forDiagnostics
       ? InMemorySettingsPersistence()
       : FileSettingsPersistence(fileURL: FileSettingsPersistence.defaultURL())
     settingsStore = SettingsStore(persistence: persistence)
     let registry = PackRegistry()
+    registry.verifyBuiltinCatalog = AssetRootLocator.shared?.verifyCatalog
     if let pack = Self.locateBuiltInPackDirectory() {
       registry.registerPackDirectory(pack, layer: .builtIn)
     }
@@ -95,53 +136,66 @@ public final class AppRuntimeBootstrap {
         text: text, fileURLs: urls, imageData: image, screenPoint: point, onParasiteStage: false
       ) ?? false
     }
-    floatingStage.onBufferDropHoverStateChanged = { [weak self] hovering, isInternalCard in
-      self?.bufferModule.handleDesktopDropHoverChanged(hovering: hovering, isInternalCard: isInternalCard)
+    capabilityContext.parasiteStage.requestExternalDrop = { [weak self] text, urls, image, point in
+      self?.capabilityRegistry.dispatchExternalDrop(
+        text: text, fileURLs: urls, imageData: image, screenPoint: point, onParasiteStage: true
+      ) ?? false
     }
-    floatingStage.onBufferDropApproachChanged = { [weak self] approaching, isInternalCard, directionX in
-      self?.bufferModule.handleDesktopDropApproachChanged(
-        approaching: approaching,
-        isInternalCard: isInternalCard,
-        directionX: directionX
-      )
+    floatingStage.onInternalDrop = { [weak self] in self?.capabilityRegistry.dispatchInternalDrop($0) ?? false }
+    floatingStage.onDropHoverStateChanged = { [weak self] hovering, internalDrag in
+      self?.capabilityRegistry.dropHover(hovering, internalDrag: internalDrag)
     }
+    floatingStage.onDropApproachChanged = { [weak self] approaching, internalDrag, directionX in
+      self?.capabilityRegistry.dropApproach(approaching, internalDrag: internalDrag, directionX: directionX)
+    }
+    autonomyController.liftFeedbackOwner = { [weak self] in self?.capabilityRegistry.liftOwner }
+    autonomyController.onCancelLiftEffects = { [weak self] in self?.capabilityRegistry.cancelLiftEffects($0) }
     autonomyController.isPluginFeedbackContextBlocked = { [weak self] in
       self?.capabilityContext.blocksPluginFeedback ?? false
     }
     autonomyController.onDesktopLiftShakeDetected = { [weak self] in
-      self?.bufferModule.handleDesktopPetShaken() ?? false
+      self?.capabilityRegistry.shakeDetected() ?? false
     }
     autonomyController.onDesktopLiftShakeProgress = { [weak self] step in
-      self?.bufferModule.handleDesktopLiftShakeProgress(step: step) ?? false
+      self?.capabilityRegistry.shakeProgress(step) ?? false
     }
     autonomyController.onDesktopLiftShakeSessionEnded = { [weak self] in
-      self?.bufferModule.handleDesktopLiftShakeSessionEnded()
+      self?.capabilityRegistry.endShakeSession()
     }
     autonomyController.onRecentPluginPokeIntercept = { [weak self] in
-      self?.bufferModule.handleRecentSwallowBellyPoke() ?? false
+      self?.capabilityRegistry.interceptPoke() ?? false
     }
 
-    floatingStage.onReminderVisibilityChanged = { [weak self] in
+    floatingStage.onPresentationVisibilityChanged = { [weak self] in
       Task { @MainActor [weak self] in self?.reminderModule.advanceDelivery() }
     }
     capabilityContext.onReminderContextChanged = { [weak self] in self?.reminderModule.advanceDelivery() }
+    capabilityContext.onPackAssetsRefreshed = { [weak self] in
+      guard let self, self.isRuntimeActive, self.enablesActiveFormPrewarm else { return }
+      self.scheduleActiveFormPrewarm(force: true)
+    }
+    capabilityContext.onCapabilitiesDidChange = { [weak self] in
+      guard let self, self.isRuntimeActive, self.enablesActiveFormPrewarm else { return }
+      self.scheduleActiveFormPrewarm(force: true)
+    }
     capabilityContext.onMiniGameRoundEnded = { [weak self] in
       self?.reminderModule.deliveryCoordinator.notifyMiniGameRoundEnded()
       self?.reminderModule.advanceDelivery()
     }
-    autonomyController.handleNaturalReminder = { [weak self] input in
-      guard let self, let parsed = NaturalReminderParser.parse(input) else { return nil }
-      return self.reminderModule.handleNaturalReminder(parsed)
+    autonomyController.handleNaturalCommand = { [weak self] input in
+      self?.capabilityRegistry.dispatchNaturalCommand(input)
     }
 
     if forDiagnostics {
       autonomyController.minimumChatThinkingSeconds = 0.0
     }
 
+    lifecycleGuard.onScreenSaverChanged = { [weak self] active in
+      self?.capabilityRegistry.dispatchLifecycle(active ? .screenSaverStarted : .screenSaverStopped)
+    }
     lifecycleGuard.onSuspendRequested = { [weak self] _ in
       self?.scheduler.setSuspendedForSystemSleep(true)
-      self?.reminderModule.handleSystemWillSleep()
-      self?.miniGameModule.setSuspended(true)
+      self?.capabilityRegistry.dispatchLifecycle(.sleep)
       self?.telemetryProducer.setSuspended(true)
       self?.floatingStage.setSuspendedForSystemSleep(true)
       self?.autonomyController.stop()
@@ -153,9 +207,8 @@ public final class AppRuntimeBootstrap {
       if !self.isDiagnosticRun {
         self.autonomyController.start()
       }
-      self.reminderModule.handleSystemDidWake()
+      self.capabilityRegistry.dispatchLifecycle(.wake)
       self.scheduler.setSuspendedForSystemSleep(false)
-      self.miniGameModule.setSuspended(false)
     }
 
     if forDiagnostics {
@@ -224,63 +277,192 @@ public final class AppRuntimeBootstrap {
   }
 
   func start() {
+    isRuntimeActive = true
+    runtimeGeneration &+= 1
+    let activeGen = runtimeGeneration
     lifecycleGuard.start()
     kernel.start()
+    if enablesActiveFormPrewarm {
+      _ = pressureMonitor.register(id: pressureObserverId) { [weak self] snapshot in
+        guard snapshot.level == 0 else { return }
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.isRuntimeActive, self.runtimeGeneration == activeGen,
+                let deferred = self.deferredLargeBatchKey,
+                deferred == self.currentPrewarmKey() else { return }
+          self.scheduleActiveFormPrewarm(force: false, largeClipsOnly: true)
+        }
+      }
+      kernelSnapshotObserver = kernel.observeSnapshot { [weak self] _ in
+        guard let self, self.isRuntimeActive, self.runtimeGeneration == activeGen else { return }
+        let currentKey = self.currentPrewarmKey()
+        if self.lastPrewarmedKey == currentKey && self.deferredLargeBatchKey == nil {
+          return
+        }
+        self.scheduleActiveFormPrewarm(force: false)
+      }
+      // `kernel.observeSnapshot` invokes once immediately; scheduleActiveFormPrewarm coalesces it
+      // so `start()` launches exactly one prewarm pass instead of duplicating work.
+      scheduleActiveFormPrewarm(force: false)
+    }
     if !isDiagnosticRun {
       // Ensure blackboard reference is wired into telemetryProducer for drag pendulum physics (no 30Hz polling needed!).
       telemetryProducer.start(emittingTo: { _ in }, blackboard: kernel.blackboard)
       telemetryProducer.setSuspended(true)
       autonomyController.start()
-      prewarmActiveFormClipsAsync()
     }
   }
 
-  /// Pre-indexes all transition and core pose Animated WebP headers off the main thread at startup so the very
-  /// first state transition after launch hits `AnimatedWebPClip.sharedClipCache` with 0.0ms RIFF parse overhead.
-  private func prewarmActiveFormClipsAsync() {
-    let activeFormId = kernel.stateStore.profile.activeFormId
+  private func currentPrewarmKey() -> PrewarmKey {
+    PrewarmKey(
+      formId: kernel.stateStore.profile.activeFormId,
+      registryRevision: kernel.packRegistry.formAssetsRevision,
+      clearGeneration: AnimatedWebPClip.clearGeneration,
+      effectURIs: floatingStage.playbackEvents.registeredEffectAssetURIs
+    )
+  }
+
+  /// Coalesces multiple pack/plugin/overlay registrations within the same MainActor turn into one
+  /// prewarm pass that runs AFTER `module.activate(context:)` finishes installing all overlay specs.
+  func scheduleActiveFormPrewarm(force: Bool = false, largeClipsOnly: Bool = false) {
+    guard isRuntimeActive, enablesActiveFormPrewarm else { return }
+    if force {
+      pendingForcePrewarm = true
+      pendingLargeBatchOnly = false
+    } else if !pendingForcePrewarm && largeClipsOnly {
+      pendingLargeBatchOnly = true
+    } else if !largeClipsOnly {
+      pendingLargeBatchOnly = false
+    }
+    guard !prewarmScheduled else { return }
+    prewarmScheduled = true
+    let capturedGen = runtimeGeneration
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.prewarmScheduled = false
+      let shouldForce = self.pendingForcePrewarm
+      let largeOnly = self.pendingLargeBatchOnly
+      self.pendingForcePrewarm = false
+      self.pendingLargeBatchOnly = false
+      guard self.isRuntimeActive, self.runtimeGeneration == capturedGen else { return }
+      let key = self.currentPrewarmKey()
+      if largeOnly {
+        guard self.deferredLargeBatchKey == key else { return }
+        self.prewarmActiveFormClipsAsync(largeClipsOnly: true)
+        return
+      }
+      if !shouldForce, self.lastPrewarmedKey == key {
+        return
+      }
+      self.prewarmActiveFormClipsAsync(largeClipsOnly: false)
+    }
+  }
+
+  /// Resolves and pre-indexes active-form transition, locomotion, pose, plugin, and performance WebP headers
+  /// completely off `@MainActor`, then publishes the revision-, form-, and activation-fenced clip map into
+  /// both stages so even the very first state transition runs with zero `@MainActor` symlink/stat/RIFF overhead.
+  func prewarmActiveFormClipsAsync(largeClipsOnly: Bool = false) {
+    guard isRuntimeActive else { return }
+    let key = currentPrewarmKey()
+    let activeFormId = key.formId
     guard let form = kernel.packRegistry.forms[activeFormId] else { return }
-    let baseDirs = kernel.packRegistry.prioritizedNonPluginAssetDirectories
-    var relativeNames: [String] = []
+    let registryRevision = key.registryRevision
+    let clearGeneration = key.clearGeneration
+    let assetDirectories = kernel.packRegistry.prioritizedAssetDirectories
+    let pluginRoots = kernel.packRegistry.pluginPackRootEntries
+    let pluginActivations: [String: UUID] = Dictionary(uniqueKeysWithValues: pluginRoots.compactMap { entry in
+      guard let activation = NativeAudioPlayer.shared.ownerActivationID(for: entry.moduleId) else { return nil }
+      return (entry.moduleId, activation)
+    })
+    lastPrewarmedKey = key
+    if !largeClipsOnly {
+      deferredLargeBatchKey = nil
+    }
+    prewarmLaunchCountForTesting += 1
+    let capturedGen = runtimeGeneration
+    let serial = activePrewarmSerial.withLock { current -> UInt64 in
+      current &+= 1
+      return current
+    }
+
+    var clipNames: [String] = []
     for transition in form.transitions {
       for seg in transition.resolvedSegments {
         if let clip = seg.clipAsset, !clip.isEmpty {
-          relativeNames.append(clip)
+          clipNames.append(clip)
         }
       }
     }
-    for recipe in form.intents.values {
-      for clip in recipe.resolvedClipAssets {
-        relativeNames.append(clip)
-      }
-      for patch in recipe.clipVariantPatches ?? [] {
-        relativeNames.append(patch)
-      }
+    // Core interactive choreography lead-in and parabolic jump clips are not listed as intent bodies.
+    clipNames.append(contentsOf: [
+      "clips/t_idle_to_headpet.webp",
+      "clips/jump_anticipation_34.webp",
+      "clips/jump_airborne_34.webp",
+    ])
+    for intentId in form.intents.keys.sorted() {
+      guard let recipe = form.intents[intentId] else { continue }
+      clipNames.append(contentsOf: recipe.resolvedClipAssets)
+      clipNames.append(contentsOf: recipe.clipVariantPatches ?? [])
     }
-    let fm = FileManager.default
-    var urls: [URL] = []
-    var seenPaths: Set<String> = []
-    for name in relativeNames {
-      let candidates = [name, "images/\(name)", "\(name).webp", "images/\(name).webp"]
-      outer: for dir in baseDirs {
-        for rel in candidates {
-          if let safeURL = PackPathSecurity.resolveSafeURL(relativePath: rel, inside: dir),
-             fm.fileExists(atPath: safeURL.path),
-             seenPaths.insert(safeURL.path).inserted {
-            let fileSize = (try? safeURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            // Pre-index all lightweight transition & core pose clips (<= 5MB); keep huge 20–68MB dance WebPs cold until played.
-            if fileSize > 0 && fileSize <= 5 * 1024 * 1024 {
-              urls.append(safeURL)
-            }
-            break outer
-          }
+    clipNames.append(contentsOf: key.effectURIs)
+
+    let activeSerialLock = activePrewarmSerial
+    let monitor = pressureMonitor
+    AnimatedWebPClip.prewarmActiveFormIndexAsync(
+      clipNames: clipNames,
+      assetDirectories: assetDirectories,
+      pluginRoots: pluginRoots,
+      pluginActivations: pluginActivations,
+      generation: clearGeneration,
+      largeClipsOnly: largeClipsOnly,
+      pressureLevelProvider: { monitor.currentPressureLevel },
+      shouldContinue: { activeSerialLock.withLock { $0 == serial } },
+      onBatchReady: { [weak self] batchIndex, entries in
+        guard let self,
+              self.isRuntimeActive,
+              self.runtimeGeneration == capturedGen,
+              self.activePrewarmSerial.withLock({ $0 == serial }),
+              self.kernel.stateStore.profile.activeFormId == activeFormId,
+              self.kernel.packRegistry.formAssetsRevision == registryRevision,
+              AnimatedWebPClip.clearGeneration == clearGeneration else { return }
+        let snapshot = PetPlaybackSessionController.PrewarmedClipSnapshot(
+          registryRevision: registryRevision,
+          clearGeneration: clearGeneration,
+          formId: activeFormId,
+          batchIndex: batchIndex,
+          baseDirectories: assetDirectories,
+          entries: entries
+        )
+        self.floatingStage.installPrewarmedClips(snapshot)
+        self.capabilityContext.parasiteStage.installPrewarmedClips(snapshot)
+      },
+      onCompleted: { [weak self] deferredLargeBatchDueToPressure in
+        guard let self,
+              self.isRuntimeActive,
+              self.runtimeGeneration == capturedGen,
+              self.activePrewarmSerial.withLock({ $0 == serial }) else { return }
+        if deferredLargeBatchDueToPressure {
+          self.deferredLargeBatchKey = key
+        } else if self.deferredLargeBatchKey == key {
+          self.deferredLargeBatchKey = nil
         }
       }
-    }
-    AnimatedWebPClip.prewarmIndexAsync(urls: urls)
+    )
   }
 
   func stop() {
+    // Disarm prewarm scheduling and cancel in-flight passes BEFORE deactivating plugins so plugin
+    // teardown cannot re-trigger prewarm resurrection on a stopped runtime.
+    isRuntimeActive = false
+    runtimeGeneration &+= 1
+    prewarmScheduled = false
+    pendingForcePrewarm = false
+    pendingLargeBatchOnly = false
+    deferredLargeBatchKey = nil
+    activePrewarmSerial.withLock { $0 &+= 1 }
+    pressureMonitor.unregister(id: pressureObserverId)
+    if let token = kernelSnapshotObserver { kernel.removeSnapshotObserver(token); kernelSnapshotObserver = nil }
+    capabilityContext.onPackAssetsRefreshed = nil
+    capabilityContext.onCapabilitiesDidChange = nil
     capabilityRegistry.deactivateAll()
     autonomyController.stop()
     if let token = settingsObserver { settingsStore.removeObserver(token) }
@@ -291,21 +473,10 @@ public final class AppRuntimeBootstrap {
   }
 
   static func locateBuiltInPackDirectory() -> URL? {
-    func pack(in root: URL?) -> URL? {
-      guard let url = root?.appendingPathComponent("BuiltInPacks/default_naiwa", isDirectory: true),
-            FileManager.default.fileExists(atPath: url.appendingPathComponent("pack.json").path) else { return nil }
-      return url
-    }
-    if Bundle.main.bundleURL.pathExtension == "app" {
-      return pack(in: Bundle.main.resourceURL)
-    }
-    return pack(in: Bundle.module.resourceURL)
+    AssetRootLocator.shared?.builtInPack
   }
 
   static func locatePluginPacksDirectory() -> URL? {
-    let resources = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL : Bundle.module.resourceURL
-    guard let directory = resources?.appendingPathComponent("PluginPacks", isDirectory: true),
-          (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
-    return directory
+    AssetRootLocator.shared?.plugins
   }
 }

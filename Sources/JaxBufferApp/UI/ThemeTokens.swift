@@ -150,7 +150,7 @@ private struct ResolvedThemePalette {
 }
 
 /// Reactive runtime UI theme controller bound to `PackRegistry` & `SettingsStore`.
-/// Strictly implements every semantic token declared in `docs/design/ui-kit-standard.md`.
+/// Strictly implements every semantic token of the Clay UI Kit design system.
 @MainActor
 @Observable
 public final class ThemeController {

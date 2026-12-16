@@ -34,12 +34,7 @@ let package = Package(
     .executableTarget(
       name: "JaxBufferApp",
       dependencies: ["PetCore", "BufferDomain", "SettingsDomain", "PetScenarios"],
-      path: "Sources/JaxBufferApp",
-      resources: [
-        .copy("Resources/BuiltInPacks"),
-        .copy("Resources/PluginPacks"),
-        .copy("Resources/AppIcons"),
-      ]
+      path: "Sources/JaxBufferApp"
     ),
     .testTarget(
       name: "BufferDomainTests",

@@ -202,6 +202,334 @@ public final class MacOSUserIdleSensor: WorldSensorAdapter {
   }
 }
 
+// MARK: - WindowServer boundary
+
+struct ScreenGeomSnapshot: Equatable, Sendable {
+  let frame: CGRect
+  let visibleFrame: CGRect
+
+  @MainActor static func capture() -> [Self] {
+    NSScreen.screens.map { Self(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+  }
+}
+
+/// Front-to-back, normal-layer windows in AppKit screen coordinates.
+public struct WindowRectInfo: Equatable, Sendable {
+  public let windowNumber: Int
+  public let ownerPID: pid_t
+  public let ownerName: String
+  public let frame: CGRect
+  public let alpha: Double
+
+  public init(windowNumber: Int, ownerPID: pid_t, ownerName: String = "", frame: CGRect, alpha: Double = 1) {
+    self.windowNumber = windowNumber
+    self.ownerPID = ownerPID
+    self.ownerName = ownerName
+    self.frame = frame
+    self.alpha = alpha
+  }
+}
+
+public enum WindowListQueryResult: Equatable, Sendable {
+  case windows([WindowRectInfo])
+  case empty
+  case failed
+
+  init(_ windows: [WindowRectInfo]) {
+    self = windows.isEmpty ? .empty : .windows(windows)
+  }
+
+  var records: [WindowRectInfo]? {
+    switch self {
+    case .windows(let windows): windows
+    case .empty: []
+    case .failed: nil
+    }
+  }
+}
+
+/// All AppKit inputs are captured on the main actor. Raw CF dictionaries stay on
+/// the queue which created them. Queries can finish out of order.
+@MainActor
+final class WindowListIPC: NSObject {
+  static let shared = WindowListIPC()
+  private static let passive = DispatchQueue(label: "top.jaxcn.jaxbuffer.windowlist.passive", qos: .utility)
+  private static let interactive = DispatchQueue(
+    label: "top.jaxcn.jaxbuffer.windowlist.interactive", qos: .userInteractive, attributes: .concurrent
+  )
+
+  typealias Reader = @Sendable () -> [[String: Any]]?
+  private let reader: Reader
+  private let screenProvider: @MainActor () -> [ScreenGeomSnapshot]
+  private let logger: PetPerfLogger
+  private var lastScreens: [ScreenGeomSnapshot]?
+  private(set) var screenLayoutRevision: UInt64 = 0
+
+  init(
+    logger: PetPerfLogger = .shared,
+    screens: @escaping @MainActor () -> [ScreenGeomSnapshot] = ScreenGeomSnapshot.capture,
+    reader: @escaping Reader = {
+      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    }
+  ) {
+    self.logger = logger
+    self.screenProvider = screens
+    self.reader = reader
+    super.init()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(screenParametersChanged(_:)),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil
+    )
+  }
+
+  @objc private func screenParametersChanged(_ notification: Notification) {
+    invalidateScreenLayout()
+  }
+
+  func invalidateScreenLayout() {
+    screenLayoutRevision &+= 1
+    lastScreens = nil
+  }
+
+  private func captureScreens() -> [ScreenGeomSnapshot] {
+    let screens = screenProvider()
+    if let lastScreens, lastScreens != screens { screenLayoutRevision &+= 1 }
+    lastScreens = screens
+    return screens
+  }
+
+  private nonisolated static func read(
+    caller: String, screens: [ScreenGeomSnapshot], reader: Reader, logger: PetPerfLogger
+  ) -> WindowListQueryResult {
+    guard let primary = screens.first(where: { $0.frame.origin == .zero }) ?? screens.first else { return .failed }
+    let start = CACurrentMediaTime()
+    let raw = reader()
+    logger.recordWindowListIPC(
+      caller: caller, ms: (CACurrentMediaTime() - start) * 1000,
+      windowCount: raw?.count ?? 0, onMainThread: Thread.isMainThread
+    )
+    guard let raw else { return .failed }
+    var windows: [WindowRectInfo] = []
+    for info in raw {
+      guard let layer = info[kCGWindowLayer as String] as? Int else { return .failed }
+      let alpha = info[kCGWindowAlpha as String] as? Double ?? 1
+      guard layer == 0, alpha > 0.01 else { continue }
+      guard let number = info[kCGWindowNumber as String] as? Int,
+            let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+            let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+            let rect = CGRect(dictionaryRepresentation: bounds),
+            rect.minX.isFinite, rect.maxY.isFinite, rect.width.isFinite, rect.height.isFinite else { return .failed }
+      guard rect.width > 1, rect.height > 1 else { continue }
+      windows.append(WindowRectInfo(
+        windowNumber: number, ownerPID: pid, ownerName: info[kCGWindowOwnerName as String] as? String ?? "",
+        frame: CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height),
+        alpha: alpha
+      ))
+    }
+    return WindowListQueryResult(windows)
+  }
+
+  func readSync(caller: String) -> (WindowListQueryResult, [ScreenGeomSnapshot]) {
+    let screens = captureScreens()
+    return (Self.read(caller: caller, screens: screens, reader: reader, logger: logger), screens)
+  }
+
+  /// 'receive' always runs so callers can retire in-flight work, including discarded requests.
+  /// Return true only when the result actually reached its current owner.
+  func query<Value: Sendable>(
+    caller: String, passive: Bool = false,
+    transform: @escaping @Sendable (WindowListQueryResult, [ScreenGeomSnapshot]) -> Value,
+    receive: @escaping @MainActor (Value, _ layoutCurrent: Bool) -> Bool
+  ) {
+    let created = CACurrentMediaTime()
+    let id = UUID()
+    let screens = captureScreens()
+    let revision = screenLayoutRevision
+    let queue = passive ? Self.passive : Self.interactive
+    let enqueued = CACurrentMediaTime()
+    queue.async(qos: passive ? .utility : .userInteractive, flags: .enforceQoS) { [reader, logger] in
+      let started = CACurrentMediaTime()
+      let result = Self.read(caller: caller, screens: screens, reader: reader, logger: logger)
+      let value = transform(result, screens)
+      let completed = CACurrentMediaTime()
+      DispatchQueue.main.async {
+        let received = CACurrentMediaTime()
+        let current = self.captureScreens() == screens && self.screenLayoutRevision == revision
+        let applied = receive(value, current)
+        logger.recordAsyncStageTimestamps(
+          kind: caller, id: id, requestCreated: created, queueEnqueued: enqueued, executionStarted: started,
+          completed: completed, mainReceived: received, applied: CACurrentMediaTime(), discarded: !current || !applied
+        )
+      }
+    }
+  }
+
+  func queryPanel(
+    presentationGeneration: UInt64, currentPresentationGeneration: @escaping @MainActor () -> UInt64?,
+    completion: @escaping @MainActor (WindowListQueryResult) -> Void
+  ) {
+    let ownPID = ProcessInfo.processInfo.processIdentifier
+    query(caller: "quickPanel.dismiss") { result, _ in
+      guard let windows = result.records else { return WindowListQueryResult.failed }
+      return WindowListQueryResult(windows.filter { $0.ownerPID != ownPID })
+    } receive: { result, current in
+      guard current, currentPresentationGeneration() == presentationGeneration else { return false }
+      completion(result)
+      return true
+    }
+  }
+}
+
+/// Shared geometry rules for the synchronous compatibility path and interactive workers.
+private struct WindowScan: Sendable {
+  typealias Sensor = MacOSWindowGeometrySensor
+  private static let ignoredOwners: Set<String> = [
+    "Window Server", "Dock", "Control Center", "Notification Center", "SystemUIServer", "Spotlight",
+  ]
+
+  let windows: [WindowGeometrySnapshot]
+  // Synthetic snapshots have already been selected by their provider. Keep
+  // size filters used only to cull raw WindowServer candidates off this path.
+  private let isSynthetic: Bool
+
+  init(
+    records: [WindowRectInfo], screens: [ScreenGeomSnapshot], excluded: Set<Int>,
+    externalPID: pid_t?, bundleId: String, appName: String = "", nowMs: Int64
+  ) {
+    isSynthetic = false
+    windows = records.compactMap { record in
+      let rect = record.frame
+      guard record.alpha > 0.05, rect.width >= 120, rect.height >= 90,
+            !excluded.contains(record.windowNumber), !Self.ignoredOwners.contains(record.ownerName) else { return nil }
+      func area(_ screen: ScreenGeomSnapshot) -> CGFloat {
+        let intersection = screen.frame.intersection(rect)
+        return intersection.isNull ? 0 : intersection.width * intersection.height
+      }
+      guard let screen = screens.max(by: { area($0) < area($1) }) else { return nil }
+      let vf = screen.visibleFrame
+      let name = record.ownerPID == externalPID && !appName.isEmpty ? appName : "应用窗口"
+      return WindowGeometrySnapshot(
+        windowNumber: record.windowNumber, ownerPID: record.ownerPID,
+        ownerName: record.ownerName.isEmpty ? name : record.ownerName,
+        bundleId: record.ownerPID == externalPID ? bundleId : "",
+        frame: CoreRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height),
+        screenVisibleFrame: CoreRect(x: vf.minX, y: vf.minY, width: vf.width, height: vf.height),
+        isFullscreen: rect.width >= screen.frame.width * 0.97 && rect.height >= screen.frame.height * 0.94,
+        capturedAtMs: nowMs
+      )
+    }
+  }
+
+  init(synthetic: WindowGeometrySnapshot?) {
+    isSynthetic = true
+    windows = synthetic.map { [$0] } ?? []
+  }
+
+  func activeWindow(ownPID: pid_t, preferredPID: pid_t?) -> WindowGeometrySnapshot? {
+    let eligible = windows.lazy.filter { $0.ownerPID != ownPID && $0.frame.width >= 140 && $0.frame.height >= 120 }
+    return eligible.first { $0.ownerPID == preferredPID } ?? eligible.first
+  }
+
+  func ledge(
+    panelFrame: CGRect, footLocalY: CGFloat, maxDropBelowFoot: CGFloat, toleranceAboveFoot: CGFloat
+  ) -> WindowGeometrySnapshot? {
+    let x = panelFrame.midX
+    var higher: [CGRect] = []
+    var best: WindowGeometrySnapshot?
+    for window in windows where isSynthetic || (window.frame.width >= 180 && window.frame.height >= 120) {
+      let rect = window.screenRect
+      defer { higher.append(rect) }
+      let drop = panelFrame.minY + footLocalY - rect.maxY
+      guard window.isOnScreen, !window.isMinimized, !window.isFullscreen,
+            x >= rect.minX + 12, x <= rect.maxX - 12, window.topHeadroom >= 32,
+            drop >= -toleranceAboveFoot, drop <= maxDropBelowFoot,
+            rect.maxY > (best?.topEdgeY ?? -.greatestFiniteMagnitude),
+            !higher.contains(where: { $0.contains(CGPoint(x: x, y: rect.maxY - 2)) }) else { continue }
+      best = window
+    }
+    return best
+  }
+
+  func trackedWindow(windowNumber: Int, petMidX: CGFloat, minHeadroom: CGFloat) -> Sensor.TrackedWindowStatus {
+    guard let index = windows.firstIndex(where: { $0.windowNumber == windowNumber }) else { return .vanished }
+    let window = windows[index]
+    guard window.isOnScreen, !window.isMinimized else { return .vanished }
+    let rect = window.screenRect
+    guard !window.isFullscreen, window.topHeadroom >= minHeadroom, isSynthetic || rect.width >= 180 else {
+      return .headroomTooTight(window)
+    }
+    let x = min(max(petMidX, rect.minX + 18), rect.maxX - 18)
+    let probe = CGPoint(x: x, y: rect.maxY - 2)
+    return windows[..<index].contains { $0.screenRect.contains(probe) } ? .occluded(window) : .visible(window)
+  }
+
+  func bestForSit(minWidth: CGFloat, minHeadroom: CGFloat) -> WindowGeometrySnapshot? {
+    var higher: [CGRect] = []
+    for window in windows where isSynthetic || (window.frame.width >= 160 && window.frame.height >= 120) {
+      let rect = window.screenRect
+      defer { higher.append(rect) }
+      guard window.isOnScreen, !window.isMinimized, !window.isFullscreen,
+            rect.width >= minWidth, window.topHeadroom >= minHeadroom else { continue }
+      let hasOpenSpot = [0.65, 0.5, 0.35].contains { fraction in
+        let probe = CGPoint(x: rect.minX + rect.width * fraction, y: rect.maxY - 2)
+        return !higher.contains { $0.contains(probe) }
+      }
+      if hasOpenSpot { return window }
+    }
+    return nil
+  }
+
+  func bestForSidePeek(
+    ownPID: pid_t, preferredEdge: Sensor.WindowSideEdge, petCenter: CGPoint?,
+    minClearance: CGFloat, minWindowHeight: CGFloat
+  ) -> Sensor.SidePeekWindowTarget? {
+    var higher: [CGRect] = []
+    var fallback: Sensor.SidePeekWindowTarget?
+    for window in windows where isSynthetic || (window.frame.width >= 160 && window.frame.height >= 120) {
+      let rect = window.screenRect
+      defer { higher.append(rect) }
+      guard window.isOnScreen, !window.isMinimized, !window.isFullscreen,
+            rect.width >= 180, rect.height >= minWindowHeight else { continue }
+      let leftFirst = petCenter.map { $0.x <= rect.midX } ?? (preferredEdge == .left)
+      let order: [Sensor.WindowSideEdge] = leftFirst ? [.left, .right] : [.right, .left]
+      for edge in order where window.clearance(at: edge) >= minClearance {
+        let y = rect.minY + rect.height * 0.62
+        let border = CGPoint(x: edge == .left ? rect.minX + 4 : rect.maxX - 4, y: y)
+        let outside = CGPoint(x: edge == .left ? rect.minX - 24 : rect.maxX + 24, y: y)
+        guard !higher.contains(where: { $0.contains(border) || $0.contains(outside) }) else { continue }
+        let target = Sensor.SidePeekWindowTarget(window: window, edge: edge)
+        if window.ownerPID != ownPID { return target }
+        if fallback == nil { fallback = target }
+        break
+      }
+    }
+    return fallback
+  }
+
+  func trackedSide(
+    windowNumber: Int, edge: Sensor.WindowSideEdge, targetCenterY: CGFloat, minClearance: CGFloat
+  ) -> Sensor.TrackedSidePeekStatus {
+    guard let index = windows.firstIndex(where: { $0.windowNumber == windowNumber }) else { return .vanished }
+    let window = windows[index]
+    guard window.isOnScreen, !window.isMinimized else { return .vanished }
+    let rect = window.screenRect
+    guard !window.isFullscreen, window.clearance(at: edge) >= minClearance, rect.height >= 150 else {
+      return .clearanceTooTight(window)
+    }
+    let y = min(max(targetCenterY, rect.minY + 32), rect.maxY - 32)
+    let probe = CGPoint(x: edge == .left ? rect.minX + 4 : rect.maxX - 4, y: y)
+    return windows[..<index].contains { $0.screenRect.contains(probe) } ? .occluded(window) : .visible(window)
+  }
+}
+
+private extension WindowGeometrySnapshot {
+  var screenRect: CGRect { CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height) }
+
+  func clearance(at edge: MacOSWindowGeometrySensor.WindowSideEdge) -> CGFloat {
+    edge == .left ? frame.x - screenVisibleFrame.x : screenVisibleFrame.x + screenVisibleFrame.width - maxX
+  }
+}
+
 // MARK: - Sensor 3 (Phase B): macOS Zero-Permission Foreground Window Geometry Sensor
 
 /// Reads the real-time bounding box of the user's active external application window via
@@ -226,35 +554,48 @@ public final class MacOSWindowGeometrySensor: WorldSensorAdapter {
   private var lastExternalAppName: String = ""
   public private(set) var lastWindowSnapshot: WindowGeometrySnapshot?
   public private(set) var lastPollDidMove: Bool = false
-  private var syntheticOverride: WindowGeometrySnapshot? = nil
+  private var syntheticOverride: WindowGeometrySnapshot?? = nil
   public var hasSyntheticOverride: Bool { syntheticOverride != nil }
 
   /// Fired on `@MainActor` whenever a background `CGWindowListCopyWindowInfo` poll produces a new or moved window snapshot.
   public var onAsyncWindowSnapshotUpdated: ((_ moved: Bool) -> Void)?
 
-  private struct ScreenGeomSnapshot: Sendable {
-    let frame: CGRect
-    let visibleFrame: CGRect
-  }
-
-  private let windowQueryQueue = DispatchQueue(label: "top.jaxcn.jaxbuffer.windowlist", qos: .utility)
-  private var isActiveWindowQueryInFlight: Bool = false
-  private var isTrackedWindowQueryInFlight: Bool = false
-  private var isSidePeekQueryInFlight: Bool = false
-  private var isDropLedgeQueryInFlight: Bool = false
-  private var lastDropLedgeQueryAtMs: Int64 = 0
+  private let ipc: WindowListIPC
+  private var sensorRevision: UInt64 = 0
+  private var activeWindowRevision: UInt64 = 0
+  private var lastSnapshotLayoutRevision: UInt64 = 0
+  private var isActiveWindowQueryInFlight = false
+  private var isTrackedWindowQueryInFlight = false
+  private var isSidePeekQueryInFlight = false
+  private var lastDropLedgeQueryAtMs: Int64?
+  private var previewsInFlight = 0
+  private var verifyingRelease = false
+  public private(set) var dragGeneration: UInt64 = 0
+  public private(set) var querySequence: UInt64 = 0
+  public var screenLayoutRevision: UInt64 { ipc.screenLayoutRevision }
   private var cachedFrontmostPID: pid_t = -1
-  private var cachedFrontmostBundleId: String = ""
-  private var cachedFrontmostAppName: String = ""
 
-  public init() {}
+  public init() { ipc = .shared }
+
+  init(ipc: WindowListIPC) { self.ipc = ipc }
+
+  /// A close/reopen or a display change invalidates a pending double-click decision.
+  /// Only .empty or a successful list can establish that the point is on the desktop.
+  public static func queryVisibleNormalWindowsAsync(
+    presentationGeneration: UInt64, currentPresentationGeneration: @escaping @MainActor () -> UInt64?,
+    completion: @escaping @MainActor (WindowListQueryResult) -> Void
+  ) {
+    WindowListIPC.shared.queryPanel(
+      presentationGeneration: presentationGeneration,
+      currentPresentationGeneration: currentPresentationGeneration, completion: completion
+    )
+  }
 
   /// Updates the cached frontmost application metadata from `NSWorkspace` activation events so periodic
   /// spatial polls never block `@MainActor` on LaunchServices XPC (`bundleIdentifier` / `processIdentifier`).
   public func noteObservedFrontmostApp(pid: pid_t, bundleId: String, appName: String) {
     cachedFrontmostPID = pid
-    cachedFrontmostBundleId = bundleId
-    cachedFrontmostAppName = appName
+    activeWindowRevision &+= 1
     if pid > 0, pid != ownPID, bundleId != Bundle.main.bundleIdentifier {
       lastExternalPID = pid
       lastExternalBundleId = bundleId
@@ -263,11 +604,11 @@ public final class MacOSWindowGeometrySensor: WorldSensorAdapter {
     lastWindowListQueryAtMs = 0
   }
 
-  private static func captureScreenGeometries() -> [ScreenGeomSnapshot] {
-    NSScreen.screens.map { ScreenGeomSnapshot(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-  }
-
   public func setEnabled(_ enabled: Bool) {
+    guard isEnabled != enabled else { return }
+    sensorRevision &+= 1
+    cancelDrag(generation: dragGeneration)
+    lastWindowListQueryAtMs = 0
     isEnabled = enabled
     if !enabled {
       lastWindowSnapshot = nil
@@ -276,8 +617,20 @@ public final class MacOSWindowGeometrySensor: WorldSensorAdapter {
   }
 
   public func setSyntheticWindow(_ window: WindowGeometrySnapshot?) {
-    syntheticOverride = window
+    sensorRevision &+= 1
+    cancelDrag(generation: dragGeneration)
+    lastWindowListQueryAtMs = 0
+    syntheticOverride = .some(window)
     lastWindowSnapshot = window
+  }
+
+  public func clearSyntheticWindow() {
+    sensorRevision &+= 1
+    cancelDrag(generation: dragGeneration)
+    lastWindowListQueryAtMs = 0
+    syntheticOverride = nil
+    lastWindowSnapshot = nil
+    lastPollDidMove = false
   }
 
   /// Minimum interval between full `CGWindowListCopyWindowInfo` scans when passively polling on free desktop
@@ -295,14 +648,18 @@ public final class MacOSWindowGeometrySensor: WorldSensorAdapter {
     }
 
     if let synthetic = syntheticOverride {
-      let moved = lastWindowSnapshot?.frame != synthetic.frame
+      let moved = lastWindowSnapshot?.frame != synthetic?.frame
       lastPollDidMove = moved
       lastWindowSnapshot = synthetic
       world.frontmostWindow = synthetic
       return
     }
 
-    // Serve the latest cached snapshot immediately with 0.00ms main-thread blocking!
+    if lastSnapshotLayoutRevision != screenLayoutRevision {
+      lastWindowSnapshot = nil
+      lastSnapshotLayoutRevision = screenLayoutRevision
+      lastWindowListQueryAtMs = 0
+    }
     world.frontmostWindow = lastWindowSnapshot
 
     let frontPID: pid_t
@@ -333,54 +690,32 @@ public final class MacOSWindowGeometrySensor: WorldSensorAdapter {
     lastObservedFrontmostPID = frontPID
     lastWindowListQueryAtMs = nowMs
     isActiveWindowQueryInFlight = true
-
-    let screens = Self.captureScreenGeometries()
-    let ownPID = self.ownPID
-    let targetExternalPID = self.lastExternalPID
-    let extBundleId = self.lastExternalBundleId
-    let extAppName = self.lastExternalAppName
-
-    windowQueryQueue.async { [weak self] in
-      let t0 = CACurrentMediaTime()
-      let (resolved, winCount) = Self.queryActiveExternalWindowOffMain(
-        screens: screens,
-        ownPID: ownPID,
-        targetExternalPID: targetExternalPID,
-        lastExternalBundleId: extBundleId,
-        lastExternalAppName: extAppName,
-        nowMs: nowMs
-      )
-      let ipcMs = (CACurrentMediaTime() - t0) * 1000.0
-      PetPerfLogger.shared.recordWindowListIPC(
-        caller: "activeExternalWindow",
-        ms: ipcMs,
-        windowCount: winCount,
-        onMainThread: false
-      )
-      DispatchQueue.main.async { [weak self] in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          self.isActiveWindowQueryInFlight = false
-          guard self.isEnabled, self.syntheticOverride == nil else { return }
-          let previousFrame = self.lastWindowSnapshot?.frame
-          let previousNum = self.lastWindowSnapshot?.windowNumber
-          self.lastWindowSnapshot = resolved
-          let moved: Bool
-          if let resolved {
-            moved = (resolved.windowNumber != previousNum)
-              || (previousFrame.map {
-                abs($0.x - resolved.frame.x) > 0.5
-                  || abs($0.y - resolved.frame.y) > 0.5
-                  || abs($0.width - resolved.frame.width) > 0.5
-                  || abs($0.height - resolved.frame.height) > 0.5
-              } ?? true)
-          } else {
-            moved = (previousNum != nil)
-          }
-          self.lastPollDidMove = moved
-          self.onAsyncWindowSnapshotUpdated?(moved)
-        }
+    let revision = activeWindowRevision
+    let targetPID = lastExternalPID
+    let ownPID = ownPID
+    query(caller: "activeExternalWindow", passive: true, excluded: [], nowMs: nowMs) { scan in
+      scan.activeWindow(ownPID: ownPID, preferredPID: targetPID)
+    } receive: { [weak self] resolved, result, current in
+      guard let self else { return false }
+      self.isActiveWindowQueryInFlight = false
+      guard current, revision == self.activeWindowRevision, result != .failed else {
+        self.lastWindowListQueryAtMs = 0
+        return false
       }
+      let previous = self.lastWindowSnapshot
+      self.lastWindowSnapshot = resolved
+      self.lastSnapshotLayoutRevision = self.screenLayoutRevision
+      let moved: Bool
+      if let old = previous?.frame, let new = resolved?.frame {
+        moved = previous?.windowNumber != resolved?.windowNumber
+          || abs(old.x - new.x) > 0.5 || abs(old.y - new.y) > 0.5
+          || abs(old.width - new.width) > 0.5 || abs(old.height - new.height) > 0.5
+      } else {
+        moved = previous != nil || resolved != nil
+      }
+      self.lastPollDidMove = moved
+      self.onAsyncWindowSnapshotUpdated?(moved)
+      return true
     }
   }
 
@@ -430,358 +765,131 @@ public final class MacOSWindowGeometrySensor: WorldSensorAdapter {
     )
   }
 
-  /// Thread-safe background implementation of active external window discovery via `CGWindowListCopyWindowInfo`.
-  private nonisolated static func queryActiveExternalWindowOffMain(
-    screens: [ScreenGeomSnapshot],
-    ownPID: pid_t,
-    targetExternalPID: pid_t?,
-    lastExternalBundleId: String,
-    lastExternalAppName: String,
-    nowMs: Int64
-  ) -> (WindowGeometrySnapshot?, Int) {
-    guard !screens.isEmpty else { return (nil, 0) }
-    guard let infoList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]] else {
-      return (nil, 0)
-    }
-
-    let primaryScreen = screens.first(where: { abs($0.frame.origin.x) < 0.5 && abs($0.frame.origin.y) < 0.5 }) ?? screens[0]
-    let primaryHeight = primaryScreen.frame.height
-
-    let ignoredOwners: Set<String> = [
-      "Window Server", "Dock", "Control Center", "Notification Center", "SystemUIServer", "Spotlight",
-    ]
-
-    func parseCandidate(from dict: [String: Any]) -> WindowGeometrySnapshot? {
-      guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
-            let pid = dict[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
-            let winNum = dict[kCGWindowNumber as String] as? Int,
-            let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
-            let qRect = CGRect(dictionaryRepresentation: boundsDict),
-            qRect.width >= 140, qRect.height >= 120 else {
-        return nil
-      }
-      if let alpha = dict[kCGWindowAlpha as String] as? Double, alpha <= 0.05 {
-        return nil
-      }
-      let ownerName = (dict[kCGWindowOwnerName as String] as? String) ?? ""
-      if ignoredOwners.contains(ownerName) { return nil }
-
-      let appKitY = primaryHeight - qRect.origin.y - qRect.height
-      let appKitRect = CGRect(x: qRect.origin.x, y: appKitY, width: qRect.width, height: qRect.height)
-
-      let containingScreen = screens.max(by: { a, b in
-        let ia = a.frame.intersection(appKitRect)
-        let ib = b.frame.intersection(appKitRect)
-        let areaA = ia.isNull ? 0 : ia.width * ia.height
-        let areaB = ib.isNull ? 0 : ib.width * ib.height
-        return areaA < areaB
-      }) ?? primaryScreen
-
-      let sf = containingScreen.frame
-      let vf = containingScreen.visibleFrame
-      let isFullscreen = (appKitRect.width >= sf.width * 0.97 && appKitRect.height >= sf.height * 0.94)
-
-      let bundleId = (pid == targetExternalPID) ? lastExternalBundleId : ""
-      let resolvedName = ownerName.isEmpty ? (pid == targetExternalPID ? lastExternalAppName : "外部窗口") : ownerName
-
-      return WindowGeometrySnapshot(
-        windowNumber: winNum,
-        ownerPID: Int32(pid),
-        ownerName: resolvedName,
-        bundleId: bundleId,
-        frame: CoreRect(x: appKitRect.origin.x, y: appKitRect.origin.y, width: appKitRect.width, height: appKitRect.height),
-        screenVisibleFrame: CoreRect(x: vf.origin.x, y: vf.origin.y, width: vf.width, height: vf.height),
-        isOnScreen: true,
-        isMinimized: false,
-        isFullscreen: isFullscreen,
-        capturedAtMs: nowMs
-      )
-    }
-
-    if let targetPID = targetExternalPID {
-      for dict in infoList {
-        guard let pid = dict[kCGWindowOwnerPID as String] as? pid_t, pid == targetPID else { continue }
-        if let candidate = parseCandidate(from: dict) {
-          return (candidate, infoList.count)
-        }
-      }
-    }
-
-    for dict in infoList {
-      if let candidate = parseCandidate(from: dict) {
-        return (candidate, infoList.count)
-      }
-    }
-    return (nil, infoList.count)
+  private func scanSync(caller: String, excluded: Set<Int>, nowMs: Int64) -> WindowScan {
+    if let synthetic = syntheticOverride { return WindowScan(synthetic: synthetic) }
+    let (result, screens) = ipc.readSync(caller: caller)
+    return WindowScan(
+      records: result.records ?? [], screens: screens, excluded: excluded,
+      externalPID: lastExternalPID, bundleId: lastExternalBundleId, nowMs: nowMs
+    )
   }
 
-  /// Non-blocking throttled off-main-thread variant of `queryWindowLedgeBelow` for 60Hz drag hover
-  /// so dragging Naiwa across 40+ open macOS windows causes ZERO main-thread WindowServer IPC hitches!
+  private func query<Value: Sendable>(
+    caller: String, passive: Bool = false, excluded: Set<Int>, nowMs: Int64,
+    transform: @escaping @Sendable (WindowScan) -> Value,
+    receive: @escaping @MainActor (Value, WindowListQueryResult, Bool) -> Bool
+  ) {
+    if let synthetic = syntheticOverride {
+      let queryResult: WindowListQueryResult
+      if let win = synthetic {
+        let info = WindowRectInfo(
+          windowNumber: win.windowNumber, ownerPID: win.ownerPID,
+          ownerName: win.ownerName, frame: win.screenRect
+        )
+        queryResult = .windows([info])
+      } else {
+        queryResult = .empty
+      }
+      _ = receive(transform(WindowScan(synthetic: synthetic)), queryResult, true)
+      return
+    }
+    let revision = sensorRevision
+    let pid = lastExternalPID
+    let bundle = lastExternalBundleId
+    let name = lastExternalAppName
+    ipc.query(caller: caller, passive: passive) { result, screens in
+      let scan = WindowScan(
+        records: result.records ?? [], screens: screens, excluded: excluded,
+        externalPID: pid, bundleId: bundle, appName: name, nowMs: nowMs
+      )
+      return (transform(scan), result)
+    } receive: { [weak self] pair, current in
+      receive(pair.0, pair.1, current && self?.sensorRevision == revision && self?.isEnabled == true)
+    }
+  }
+
+  @discardableResult
+  public func beginDrag() -> UInt64 {
+    dragGeneration &+= 1
+    querySequence = 0
+    previewsInFlight = 0
+    lastDropLedgeQueryAtMs = nil
+    verifyingRelease = false
+    return dragGeneration
+  }
+
+  public func cancelDrag(generation: UInt64) {
+    guard generation == dragGeneration else { return }
+    beginDrag()
+  }
+
+  /// Legacy hover API. The explicit generation variant also supports unthrottled
+  /// mouse-up verification using the final frame, never a cached preview.
   public func queryWindowLedgeBelowAsync(
-    panelFrame: NSRect,
-    footLocalY: CGFloat,
-    excludedWindowNumbers: Set<Int> = [],
-    maxDropBelowFoot: CGFloat = 4000.0,
-    toleranceAboveFoot: CGFloat = 44.0,
-    minIntervalMs: Int64 = 80,
-    nowMs: Int64 = CoreClock.nowMs(),
+    panelFrame: NSRect, footLocalY: CGFloat, excludedWindowNumbers: Set<Int> = [],
+    maxDropBelowFoot: CGFloat = 4000.0, toleranceAboveFoot: CGFloat = 44.0,
+    minIntervalMs: Int64 = 80, nowMs: Int64 = CoreClock.nowMs(),
     completion: @escaping @MainActor (WindowGeometrySnapshot?) -> Void
   ) {
-    guard isEnabled else {
-      completion(nil)
-      return
-    }
-    if syntheticOverride != nil {
-      completion(queryWindowLedgeBelow(
-        panelFrame: panelFrame,
-        footLocalY: footLocalY,
-        excludedWindowNumbers: excludedWindowNumbers,
-        maxDropBelowFoot: maxDropBelowFoot,
-        toleranceAboveFoot: toleranceAboveFoot,
-        nowMs: nowMs
-      ))
-      return
-    }
-    guard !isDropLedgeQueryInFlight, (nowMs - lastDropLedgeQueryAtMs) >= minIntervalMs else { return }
-    isDropLedgeQueryInFlight = true
-    lastDropLedgeQueryAtMs = nowMs
-    let screens = Self.captureScreenGeometries()
-    let extPID = lastExternalPID
-    let extBundle = lastExternalBundleId
-    let rect = CGRect(x: panelFrame.origin.x, y: panelFrame.origin.y, width: panelFrame.width, height: panelFrame.height)
-    windowQueryQueue.async { [weak self] in
-      let t0 = CACurrentMediaTime()
-      let (best, winCount) = Self.queryWindowLedgeBelowOffMain(
-        panelFrame: rect,
-        footLocalY: footLocalY,
-        excludedWindowNumbers: excludedWindowNumbers,
-        maxDropBelowFoot: maxDropBelowFoot,
-        toleranceAboveFoot: toleranceAboveFoot,
-        screens: screens,
-        lastExternalPID: extPID,
-        lastExternalBundleId: extBundle,
-        nowMs: nowMs
-      )
-      PetPerfLogger.shared.recordWindowListIPC(
-        caller: "queryWindowLedgeBelow.drag",
-        ms: (CACurrentMediaTime() - t0) * 1000.0,
-        windowCount: winCount,
-        onMainThread: false
-      )
-      DispatchQueue.main.async { [weak self] in
-        MainActor.assumeIsolated {
-          self?.isDropLedgeQueryInFlight = false
-          completion(best)
-        }
-      }
+    guard isEnabled else { return completion(nil) }
+    queryWindowLedgeBelowAsync(
+      dragGeneration: dragGeneration, panelFrame: panelFrame, footLocalY: footLocalY,
+      excludedWindowNumbers: excludedWindowNumbers, maxDropBelowFoot: maxDropBelowFoot,
+      toleranceAboveFoot: toleranceAboveFoot, minIntervalMs: minIntervalMs, nowMs: nowMs
+    ) { ledge, result in
+      if result != .failed { completion(ledge) }
     }
   }
 
-  private nonisolated static func queryWindowLedgeBelowOffMain(
-    panelFrame: CGRect,
-    footLocalY: CGFloat,
-    excludedWindowNumbers: Set<Int>,
-    maxDropBelowFoot: CGFloat,
-    toleranceAboveFoot: CGFloat,
-    screens: [ScreenGeomSnapshot],
-    lastExternalPID: pid_t?,
-    lastExternalBundleId: String,
-    nowMs: Int64
-  ) -> (WindowGeometrySnapshot?, Int) {
-    guard !screens.isEmpty else { return (nil, 0) }
-    let petMidX = panelFrame.midX
-    let petFootY = panelFrame.minY + footLocalY
-
-    func matchesDropCatch(_ win: WindowGeometrySnapshot) -> Bool {
-      guard !win.isFullscreen, win.isOnScreen, !win.isMinimized else { return false }
-      let minX = CGFloat(win.frame.x) + 12.0
-      let maxX = CGFloat(win.frame.x + win.frame.width) - 12.0
-      guard petMidX >= minX && petMidX <= maxX else { return false }
-      let winTopY = CGFloat(win.frame.y + win.frame.height)
-      let headroom = CGFloat(win.screenVisibleFrame.y + win.screenVisibleFrame.height) - winTopY
-      guard headroom >= 32.0 else { return false }
-      let drop = petFootY - winTopY
-      return drop >= -toleranceAboveFoot && drop <= maxDropBelowFoot
-    }
-
-    guard let infoList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]] else {
-      return (nil, 0)
-    }
-
-    let primaryScreen = screens.first(where: { abs($0.frame.origin.x) < 0.5 && abs($0.frame.origin.y) < 0.5 }) ?? screens[0]
-    let primaryHeight = primaryScreen.frame.height
-    let ignoredOwners: Set<String> = [
-      "Window Server", "Dock", "Control Center", "Notification Center", "SystemUIServer", "Spotlight",
-    ]
-
-    var higherWindowRects: [CGRect] = []
-    var bestMatch: WindowGeometrySnapshot? = nil
-    var bestTopY: CGFloat = -.greatestFiniteMagnitude
-
-    for dict in infoList {
-      guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
-            let pid = dict[kCGWindowOwnerPID as String] as? pid_t,
-            let winNum = dict[kCGWindowNumber as String] as? Int,
-            !excludedWindowNumbers.contains(winNum),
-            let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
-            let qRect = CGRect(dictionaryRepresentation: boundsDict),
-            qRect.width >= 180, qRect.height >= 120 else {
-        continue
+  public func queryWindowLedgeBelowAsync(
+    dragGeneration generation: UInt64, isFinal: Bool = false,
+    panelFrame: NSRect, footLocalY: CGFloat, excludedWindowNumbers: Set<Int> = [],
+    maxDropBelowFoot: CGFloat = 4000.0, toleranceAboveFoot: CGFloat = 44.0,
+    minIntervalMs: Int64 = 80, nowMs: Int64 = CoreClock.nowMs(),
+    completion: @escaping @MainActor (WindowGeometrySnapshot?, WindowListQueryResult) -> Void
+  ) {
+    guard isEnabled, generation == dragGeneration, !verifyingRelease else { return }
+    if isFinal {
+      verifyingRelease = true
+    } else {
+      if syntheticOverride == nil {
+        guard previewsInFlight < 2 else { return }
+        if let last = lastDropLedgeQueryAtMs, nowMs >= last, nowMs - last < minIntervalMs { return }
       }
-      if let alpha = dict[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
-      let ownerName = (dict[kCGWindowOwnerName as String] as? String) ?? ""
-      if ignoredOwners.contains(ownerName) { continue }
-
-      let appKitY = primaryHeight - qRect.origin.y - qRect.height
-      let appKitRect = CGRect(x: qRect.origin.x, y: appKitY, width: qRect.width, height: qRect.height)
-      let containingScreen = screens.max(by: { a, b in
-        let ia = a.frame.intersection(appKitRect)
-        let ib = b.frame.intersection(appKitRect)
-        return (ia.isNull ? 0 : ia.width * ia.height) < (ib.isNull ? 0 : ib.width * ib.height)
-      }) ?? primaryScreen
-      let sf = containingScreen.frame
-      let vf = containingScreen.visibleFrame
-      let isFullscreen = (appKitRect.width >= sf.width * 0.97 && appKitRect.height >= sf.height * 0.94)
-
-      let snap = WindowGeometrySnapshot(
-        windowNumber: winNum,
-        ownerPID: Int32(pid),
-        ownerName: ownerName.isEmpty ? "应用窗口" : ownerName,
-        bundleId: (pid == lastExternalPID) ? lastExternalBundleId : "",
-        frame: CoreRect(x: appKitRect.origin.x, y: appKitRect.origin.y, width: appKitRect.width, height: appKitRect.height),
-        screenVisibleFrame: CoreRect(x: vf.origin.x, y: vf.origin.y, width: vf.width, height: vf.height),
-        isOnScreen: true,
-        isMinimized: false,
-        isFullscreen: isFullscreen,
-        capturedAtMs: nowMs
+      previewsInFlight += 1
+      lastDropLedgeQueryAtMs = nowMs
+    }
+    querySequence &+= 1
+    let sequence = querySequence
+    let caller = isFinal ? "queryWindowLedgeBelow.release" : "queryWindowLedgeBelow.drag"
+    query(caller: caller, excluded: excludedWindowNumbers, nowMs: nowMs) { scan in
+      scan.ledge(
+        panelFrame: panelFrame, footLocalY: footLocalY, maxDropBelowFoot: maxDropBelowFoot,
+        toleranceAboveFoot: toleranceAboveFoot
       )
-
-      let topProbe = CGPoint(x: petMidX, y: appKitRect.maxY - 2.0)
-      let occluded = higherWindowRects.contains(where: { $0.contains(topProbe) })
-      if !occluded && matchesDropCatch(snap) && appKitRect.maxY > bestTopY {
-        bestTopY = appKitRect.maxY
-        bestMatch = snap
-      }
-      higherWindowRects.append(appKitRect)
+    } receive: { [weak self] ledge, result, current in
+      guard let self, generation == self.dragGeneration else { return false }
+      if !isFinal { self.previewsInFlight -= 1 }
+      guard sequence == self.querySequence else { return false }
+      if isFinal { self.cancelDrag(generation: generation) }
+      guard current else { return false }
+      completion(ledge, result)
+      return true
     }
-
-    return (bestMatch, infoList.count)
   }
 
-  /// Scans all visible normal-layer windows (front-to-back Z-order, including app windows other than
-  /// the excluded floating pet panels!) to find the highest unoccluded standable window top edge anywhere
-  /// along the vertical drop path beneath the pet.
   public func queryWindowLedgeBelow(
-    panelFrame: NSRect,
-    footLocalY: CGFloat,
-    excludedWindowNumbers: Set<Int> = [],
-    maxDropBelowFoot: CGFloat = 4000.0,
-    toleranceAboveFoot: CGFloat = 44.0,
-    nowMs: Int64 = CoreClock.nowMs()
+    panelFrame: NSRect, footLocalY: CGFloat, excludedWindowNumbers: Set<Int> = [],
+    maxDropBelowFoot: CGFloat = 4000.0, toleranceAboveFoot: CGFloat = 44.0, nowMs: Int64 = CoreClock.nowMs()
   ) -> WindowGeometrySnapshot? {
     guard isEnabled else { return nil }
-    let petMidX = panelFrame.midX
-    let petFootY = panelFrame.minY + footLocalY
-
-    func matchesDropCatch(_ win: WindowGeometrySnapshot) -> Bool {
-      guard !win.isFullscreen, win.isOnScreen, !win.isMinimized else { return false }
-      let minX = CGFloat(win.frame.x) + 12.0
-      let maxX = CGFloat(win.frame.x + win.frame.width) - 12.0
-      guard petMidX >= minX && petMidX <= maxX else { return false }
-      let winTopY = CGFloat(win.frame.y + win.frame.height)
-      let headroom = CGFloat(win.screenVisibleFrame.y + win.screenVisibleFrame.height) - winTopY
-      guard headroom >= 32.0 else { return false }
-      let drop = petFootY - winTopY
-      return drop >= -toleranceAboveFoot && drop <= maxDropBelowFoot
-    }
-
-    if let synthetic = syntheticOverride {
-      return matchesDropCatch(synthetic) ? synthetic : nil
-    }
-
-    let ipcStart = CACurrentMediaTime()
-    guard let infoList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]] else {
-      return nil
-    }
-    PetPerfLogger.shared.recordWindowListIPC(
-      caller: "queryWindowLedgeBelow",
-      ms: (CACurrentMediaTime() - ipcStart) * 1000.0,
-      windowCount: infoList.count,
-      onMainThread: Thread.isMainThread
+    cancelDrag(generation: dragGeneration)
+    return scanSync(caller: "queryWindowLedgeBelow", excluded: excludedWindowNumbers, nowMs: nowMs).ledge(
+      panelFrame: panelFrame, footLocalY: footLocalY, maxDropBelowFoot: maxDropBelowFoot,
+      toleranceAboveFoot: toleranceAboveFoot
     )
-
-    let screens = NSScreen.screens
-    guard !screens.isEmpty else { return nil }
-    let primaryScreen = screens.first(where: { abs($0.frame.origin.x) < 0.5 && abs($0.frame.origin.y) < 0.5 }) ?? screens[0]
-    let primaryHeight = primaryScreen.frame.height
-    let ignoredOwners: Set<String> = [
-      "Window Server", "Dock", "Control Center", "Notification Center", "SystemUIServer", "Spotlight",
-    ]
-
-    var higherWindowRects: [NSRect] = []
-    var bestMatch: WindowGeometrySnapshot? = nil
-    var bestTopY: CGFloat = -.greatestFiniteMagnitude
-
-    for dict in infoList {
-      guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
-            let pid = dict[kCGWindowOwnerPID as String] as? pid_t,
-            let winNum = dict[kCGWindowNumber as String] as? Int,
-            !excludedWindowNumbers.contains(winNum),
-            let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
-            let qRect = CGRect(dictionaryRepresentation: boundsDict),
-            qRect.width >= 180, qRect.height >= 120 else {
-        continue
-      }
-      if let alpha = dict[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
-      let ownerName = (dict[kCGWindowOwnerName as String] as? String) ?? ""
-      if ignoredOwners.contains(ownerName) { continue }
-
-      let appKitY = primaryHeight - qRect.origin.y - qRect.height
-      let appKitRect = NSRect(x: qRect.origin.x, y: appKitY, width: qRect.width, height: qRect.height)
-      let containingScreen = screens.max(by: { a, b in
-        let ia = a.frame.intersection(appKitRect)
-        let ib = b.frame.intersection(appKitRect)
-        return (ia.isNull ? 0 : ia.width * ia.height) < (ib.isNull ? 0 : ib.width * ib.height)
-      }) ?? primaryScreen
-      let sf = containingScreen.frame
-      let vf = containingScreen.visibleFrame
-      let isFullscreen = (appKitRect.width >= sf.width * 0.97 && appKitRect.height >= sf.height * 0.94)
-
-      let snap = WindowGeometrySnapshot(
-        windowNumber: winNum,
-        ownerPID: Int32(pid),
-        ownerName: ownerName.isEmpty ? "应用窗口" : ownerName,
-        bundleId: (pid == lastExternalPID) ? lastExternalBundleId : "",
-        frame: CoreRect(x: appKitRect.origin.x, y: appKitRect.origin.y, width: appKitRect.width, height: appKitRect.height),
-        screenVisibleFrame: CoreRect(x: vf.origin.x, y: vf.origin.y, width: vf.width, height: vf.height),
-        isOnScreen: true,
-        isMinimized: false,
-        isFullscreen: isFullscreen,
-        capturedAtMs: nowMs
-      )
-
-      let topProbe = NSPoint(x: petMidX, y: appKitRect.maxY - 2.0)
-      let occluded = higherWindowRects.contains(where: { $0.contains(topProbe) })
-      if !occluded && matchesDropCatch(snap) && appKitRect.maxY > bestTopY {
-        bestTopY = appKitRect.maxY
-        bestMatch = snap
-      }
-      higherWindowRects.append(appKitRect)
-    }
-
-    return bestMatch
   }
 
-  /// Real-time visibility & standability status of a specific perched host window (`CGWindowNumber`).
   public enum TrackedWindowStatus: Sendable, Equatable {
     case visible(WindowGeometrySnapshot)
     case occluded(WindowGeometrySnapshot)
@@ -789,277 +897,55 @@ public final class MacOSWindowGeometrySensor: WorldSensorAdapter {
     case vanished
   }
 
-  /// Non-blocking off-main-thread variant of `queryTrackedWindowStatus` used by periodic spatial timers
-  /// so WindowServer IPC never stalls 60fps animations or state transitions.
   public func queryTrackedWindowStatusAsync(
-    windowNumber: Int,
-    petMidX: CGFloat,
-    excludedWindowNumbers: Set<Int> = [],
-    minHeadroom: CGFloat = 28.0,
-    nowMs: Int64 = CoreClock.nowMs(),
+    windowNumber: Int, petMidX: CGFloat, excludedWindowNumbers: Set<Int> = [],
+    minHeadroom: CGFloat = 28.0, nowMs: Int64 = CoreClock.nowMs(),
     completion: @escaping @MainActor (TrackedWindowStatus) -> Void
   ) {
-    guard isEnabled else {
-      completion(.vanished)
-      return
-    }
-    if syntheticOverride != nil {
-      completion(queryTrackedWindowStatus(
-        windowNumber: windowNumber,
-        petMidX: petMidX,
-        excludedWindowNumbers: excludedWindowNumbers,
-        minHeadroom: minHeadroom,
-        nowMs: nowMs
-      ))
-      return
-    }
-    guard !isTrackedWindowQueryInFlight else { return }
+    guard isEnabled else { return completion(.vanished) }
+    guard !isTrackedWindowQueryInFlight || syntheticOverride != nil else { return }
     isTrackedWindowQueryInFlight = true
-    let screens = Self.captureScreenGeometries()
-    let extPID = lastExternalPID
-    let extBundle = lastExternalBundleId
-    windowQueryQueue.async { [weak self] in
-      let t0 = CACurrentMediaTime()
-      let (status, winCount) = Self.queryTrackedWindowStatusOffMain(
-        windowNumber: windowNumber,
-        petMidX: petMidX,
-        excludedWindowNumbers: excludedWindowNumbers,
-        minHeadroom: minHeadroom,
-        screens: screens,
-        lastExternalPID: extPID,
-        lastExternalBundleId: extBundle,
-        nowMs: nowMs
-      )
-      PetPerfLogger.shared.recordWindowListIPC(
-        caller: "trackedWindowHost",
-        ms: (CACurrentMediaTime() - t0) * 1000.0,
-        windowCount: winCount,
-        onMainThread: false
-      )
-      DispatchQueue.main.async { [weak self] in
-        MainActor.assumeIsolated {
-          self?.isTrackedWindowQueryInFlight = false
-          completion(status)
-        }
-      }
+    query(caller: "trackedWindowHost", excluded: excludedWindowNumbers, nowMs: nowMs) { scan in
+      scan.trackedWindow(windowNumber: windowNumber, petMidX: petMidX, minHeadroom: minHeadroom)
+    } receive: { [weak self] status, result, current in
+      self?.isTrackedWindowQueryInFlight = false
+      guard current, result != .failed else { return false }
+      completion(status)
+      return true
     }
   }
 
-  /// Inspects the exact `windowNumber` currently hosting the pet (in front-to-back Z-order),
-  /// detecting moves, resizes, occlusion by higher windows, menu-bar headroom loss, or close/minimize.
   public func queryTrackedWindowStatus(
-    windowNumber: Int,
-    petMidX: CGFloat,
-    excludedWindowNumbers: Set<Int> = [],
-    minHeadroom: CGFloat = 28.0,
-    nowMs: Int64 = CoreClock.nowMs()
+    windowNumber: Int, petMidX: CGFloat, excludedWindowNumbers: Set<Int> = [],
+    minHeadroom: CGFloat = 28.0, nowMs: Int64 = CoreClock.nowMs()
   ) -> TrackedWindowStatus {
     guard isEnabled else { return .vanished }
-    if let synthetic = syntheticOverride {
-      guard synthetic.windowNumber == windowNumber, synthetic.isOnScreen, !synthetic.isMinimized else {
-        return .vanished
-      }
-      let winTopY = CGFloat(synthetic.frame.y + synthetic.frame.height)
-      let headroom = CGFloat(synthetic.screenVisibleFrame.y + synthetic.screenVisibleFrame.height) - winTopY
-      if synthetic.isFullscreen || headroom < minHeadroom {
-        return .headroomTooTight(synthetic)
-      }
-      return .visible(synthetic)
-    }
-
-    let t0 = CACurrentMediaTime()
-    let (status, winCount) = Self.queryTrackedWindowStatusOffMain(
-      windowNumber: windowNumber,
-      petMidX: petMidX,
-      excludedWindowNumbers: excludedWindowNumbers,
-      minHeadroom: minHeadroom,
-      screens: Self.captureScreenGeometries(),
-      lastExternalPID: lastExternalPID,
-      lastExternalBundleId: lastExternalBundleId,
-      nowMs: nowMs
-    )
-    PetPerfLogger.shared.recordWindowListIPC(
-      caller: "trackedWindowHost.sync",
-      ms: (CACurrentMediaTime() - t0) * 1000.0,
-      windowCount: winCount,
-      onMainThread: Thread.isMainThread
-    )
-    return status
+    return scanSync(caller: "trackedWindowHost.sync", excluded: excludedWindowNumbers, nowMs: nowMs)
+      .trackedWindow(windowNumber: windowNumber, petMidX: petMidX, minHeadroom: minHeadroom)
   }
 
-  private nonisolated static func queryTrackedWindowStatusOffMain(
-    windowNumber: Int,
-    petMidX: CGFloat,
-    excludedWindowNumbers: Set<Int>,
-    minHeadroom: CGFloat,
-    screens: [ScreenGeomSnapshot],
-    lastExternalPID: pid_t?,
-    lastExternalBundleId: String,
-    nowMs: Int64
-  ) -> (TrackedWindowStatus, Int) {
-    guard !screens.isEmpty else { return (.vanished, 0) }
-    guard let infoList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]] else {
-      return (.vanished, 0)
+  public func queryBestStandableWindowForSitAsync(
+    excludedWindowNumbers: Set<Int> = [], minWidth: CGFloat = 200.0, minHeadroom: CGFloat = 32.0,
+    nowMs: Int64 = CoreClock.nowMs(), completion: @escaping @MainActor (WindowGeometrySnapshot?) -> Void
+  ) {
+    guard isEnabled else { return completion(nil) }
+    query(caller: "bestStandableWindow", excluded: excludedWindowNumbers, nowMs: nowMs) { scan in
+      scan.bestForSit(minWidth: minWidth, minHeadroom: minHeadroom)
+    } receive: { window, result, current in
+      guard current, result != .failed else { return false }
+      completion(window)
+      return true
     }
-
-    let primaryScreen = screens.first(where: { abs($0.frame.origin.x) < 0.5 && abs($0.frame.origin.y) < 0.5 }) ?? screens[0]
-    let primaryHeight = primaryScreen.frame.height
-    let ignoredOwners: Set<String> = [
-      "Window Server", "Dock", "Control Center", "Notification Center", "SystemUIServer", "Spotlight",
-    ]
-
-    var higherWindowRects: [CGRect] = []
-    for dict in infoList {
-      guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
-            let pid = dict[kCGWindowOwnerPID as String] as? pid_t,
-            let winNum = dict[kCGWindowNumber as String] as? Int,
-            !excludedWindowNumbers.contains(winNum),
-            let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
-            let qRect = CGRect(dictionaryRepresentation: boundsDict),
-            qRect.width >= 120, qRect.height >= 90 else {
-        continue
-      }
-      if let alpha = dict[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
-      let ownerName = (dict[kCGWindowOwnerName as String] as? String) ?? ""
-      if ignoredOwners.contains(ownerName) { continue }
-
-      let appKitY = primaryHeight - qRect.origin.y - qRect.height
-      let appKitRect = CGRect(x: qRect.origin.x, y: appKitY, width: qRect.width, height: qRect.height)
-
-      if winNum == windowNumber {
-        let containingScreen = screens.max(by: { a, b in
-          let ia = a.frame.intersection(appKitRect)
-          let ib = b.frame.intersection(appKitRect)
-          return (ia.isNull ? 0 : ia.width * ia.height) < (ib.isNull ? 0 : ib.width * ib.height)
-        }) ?? primaryScreen
-        let sf = containingScreen.frame
-        let vf = containingScreen.visibleFrame
-        let isFullscreen = (appKitRect.width >= sf.width * 0.97 && appKitRect.height >= sf.height * 0.94)
-        let snap = WindowGeometrySnapshot(
-          windowNumber: winNum,
-          ownerPID: Int32(pid),
-          ownerName: ownerName.isEmpty ? "应用窗口" : ownerName,
-          bundleId: (pid == lastExternalPID) ? lastExternalBundleId : "",
-          frame: CoreRect(x: appKitRect.origin.x, y: appKitRect.origin.y, width: appKitRect.width, height: appKitRect.height),
-          screenVisibleFrame: CoreRect(x: vf.origin.x, y: vf.origin.y, width: vf.width, height: vf.height),
-          isOnScreen: true,
-          isMinimized: false,
-          isFullscreen: isFullscreen,
-          capturedAtMs: nowMs
-        )
-        let headroom = vf.maxY - appKitRect.maxY
-        if isFullscreen || headroom < minHeadroom || appKitRect.width < 180 {
-          return (.headroomTooTight(snap), infoList.count)
-        }
-        let clampedProbeX = min(max(petMidX, appKitRect.minX + 18.0), appKitRect.maxX - 18.0)
-        let topProbe = CGPoint(x: clampedProbeX, y: appKitRect.maxY - 2.0)
-        if higherWindowRects.contains(where: { $0.contains(topProbe) }) {
-          return (.occluded(snap), infoList.count)
-        }
-        return (.visible(snap), infoList.count)
-      }
-
-      higherWindowRects.append(appKitRect)
-    }
-
-    return (.vanished, infoList.count)
   }
 
-  /// Finds the frontmost visible, unoccluded, standable window on screen (ignoring floating pet panels
-  /// and menu-bar-flush maximized windows) so clicking `"窗沿坐姿"` from the desktop always finds a real ledge!
   public func queryBestStandableWindowForSit(
-    excludedWindowNumbers: Set<Int> = [],
-    minWidth: CGFloat = 200.0,
-    minHeadroom: CGFloat = 32.0,
+    excludedWindowNumbers: Set<Int> = [], minWidth: CGFloat = 200.0, minHeadroom: CGFloat = 32.0,
     nowMs: Int64 = CoreClock.nowMs()
   ) -> WindowGeometrySnapshot? {
     guard isEnabled else { return nil }
-    if let synthetic = syntheticOverride {
-      guard synthetic.isOnScreen, !synthetic.isMinimized, !synthetic.isFullscreen,
-            CGFloat(synthetic.frame.width) >= minWidth else { return nil }
-      let winTopY = CGFloat(synthetic.frame.y + synthetic.frame.height)
-      let headroom = CGFloat(synthetic.screenVisibleFrame.y + synthetic.screenVisibleFrame.height) - winTopY
-      return headroom >= minHeadroom ? synthetic : nil
-    }
-
-    guard let infoList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]] else {
-      return nil
-    }
-
-    let screens = NSScreen.screens
-    guard !screens.isEmpty else { return nil }
-    let primaryScreen = screens.first(where: { abs($0.frame.origin.x) < 0.5 && abs($0.frame.origin.y) < 0.5 }) ?? screens[0]
-    let primaryHeight = primaryScreen.frame.height
-    let ignoredOwners: Set<String> = [
-      "Window Server", "Dock", "Control Center", "Notification Center", "SystemUIServer", "Spotlight",
-    ]
-
-    var higherWindowRects: [NSRect] = []
-    for dict in infoList {
-      guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
-            let pid = dict[kCGWindowOwnerPID as String] as? pid_t,
-            let winNum = dict[kCGWindowNumber as String] as? Int,
-            !excludedWindowNumbers.contains(winNum),
-            let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
-            let qRect = CGRect(dictionaryRepresentation: boundsDict),
-            qRect.width >= 160, qRect.height >= 120 else {
-        continue
-      }
-      if let alpha = dict[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
-      let ownerName = (dict[kCGWindowOwnerName as String] as? String) ?? ""
-      if ignoredOwners.contains(ownerName) { continue }
-
-      let appKitY = primaryHeight - qRect.origin.y - qRect.height
-      let appKitRect = NSRect(x: qRect.origin.x, y: appKitY, width: qRect.width, height: qRect.height)
-      let containingScreen = screens.max(by: { a, b in
-        let ia = a.frame.intersection(appKitRect)
-        let ib = b.frame.intersection(appKitRect)
-        return (ia.isNull ? 0 : ia.width * ia.height) < (ib.isNull ? 0 : ib.width * ib.height)
-      }) ?? primaryScreen
-      let sf = containingScreen.frame
-      let vf = containingScreen.visibleFrame
-      let isFullscreen = (appKitRect.width >= sf.width * 0.97 && appKitRect.height >= sf.height * 0.94)
-      let headroom = vf.maxY - appKitRect.maxY
-
-      if !isFullscreen && appKitRect.width >= minWidth && headroom >= minHeadroom {
-        // Test 3 probe points along the window top edge (65%, 50%, 35%) to find an unoccluded ledge spot!
-        let probeXs = [
-          appKitRect.minX + appKitRect.width * 0.65,
-          appKitRect.midX,
-          appKitRect.minX + appKitRect.width * 0.35,
-        ]
-        let hasOpenSpot = probeXs.contains { px in
-          let pt = NSPoint(x: px, y: appKitRect.maxY - 2.0)
-          return !higherWindowRects.contains(where: { $0.contains(pt) })
-        }
-        if hasOpenSpot {
-          return WindowGeometrySnapshot(
-            windowNumber: winNum,
-            ownerPID: Int32(pid),
-            ownerName: ownerName.isEmpty ? "应用窗口" : ownerName,
-            bundleId: (pid == lastExternalPID) ? lastExternalBundleId : "",
-            frame: CoreRect(x: appKitRect.origin.x, y: appKitRect.origin.y, width: appKitRect.width, height: appKitRect.height),
-            screenVisibleFrame: CoreRect(x: vf.origin.x, y: vf.origin.y, width: vf.width, height: vf.height),
-            isOnScreen: true,
-            isMinimized: false,
-            isFullscreen: false,
-            capturedAtMs: nowMs
-          )
-        }
-      }
-      higherWindowRects.append(appKitRect)
-    }
-
-    return nil
+    return scanSync(caller: "bestStandableWindow.sync", excluded: excludedWindowNumbers, nowMs: nowMs)
+      .bestForSit(minWidth: minWidth, minHeadroom: minHeadroom)
   }
-
-  // MARK: - Plan A Floating-Window Side-Edge Peeking (`peek.edge`) Geometry Queries
 
   public enum WindowSideEdge: String, Sendable, Equatable {
     case left
@@ -1083,316 +969,62 @@ public final class MacOSWindowGeometrySensor: WorldSensorAdapter {
     case vanished
   }
 
-  /// Scans visible non-fullscreen normal-layer windows front-to-back to find the best floating window
-  /// whose `.left` or `.right` vertical border has enough open screen clearance (`minClearance`) and
-  /// is unoccluded so Naiwa can leap behind it, press her 3 fingers ON TOP of the window edge, and walk cleanly back out!
-  /// When both edges of the best window are clear, picks the side closest to `petCenter` for the most natural hop!
+  public func queryBestWindowForSidePeekAsync(
+    excludedWindowNumbers: Set<Int> = [], preferredEdge: WindowSideEdge = .left,
+    petCenter: NSPoint? = nil, minClearance: CGFloat = 76.0, minWindowHeight: CGFloat = 180.0,
+    nowMs: Int64 = CoreClock.nowMs(), completion: @escaping @MainActor (SidePeekWindowTarget?) -> Void
+  ) {
+    guard isEnabled else { return completion(nil) }
+    let ownPID = ownPID
+    query(caller: "bestWindowForSidePeek", excluded: excludedWindowNumbers, nowMs: nowMs) { scan in
+      scan.bestForSidePeek(
+        ownPID: ownPID, preferredEdge: preferredEdge, petCenter: petCenter,
+        minClearance: minClearance, minWindowHeight: minWindowHeight
+      )
+    } receive: { target, result, current in
+      guard current, result != .failed else { return false }
+      completion(target)
+      return true
+    }
+  }
+
   public func queryBestWindowForSidePeek(
-    excludedWindowNumbers: Set<Int> = [],
-    preferredEdge: WindowSideEdge = .left,
-    petCenter: NSPoint? = nil,
-    minClearance: CGFloat = 76.0,
-    minWindowHeight: CGFloat = 180.0,
+    excludedWindowNumbers: Set<Int> = [], preferredEdge: WindowSideEdge = .left,
+    petCenter: NSPoint? = nil, minClearance: CGFloat = 76.0, minWindowHeight: CGFloat = 180.0,
     nowMs: Int64 = CoreClock.nowMs()
   ) -> SidePeekWindowTarget? {
     guard isEnabled else { return nil }
-
-    func pickClearEdge(for snap: WindowGeometrySnapshot, higherRects: [NSRect]) -> WindowSideEdge? {
-      guard snap.isOnScreen, !snap.isMinimized, !snap.isFullscreen else { return nil }
-      guard CGFloat(snap.frame.height) >= minWindowHeight, CGFloat(snap.frame.width) >= 180.0 else { return nil }
-      let leftClear = CGFloat(snap.frame.x - snap.screenVisibleFrame.x)
-      let rightClear = CGFloat((snap.screenVisibleFrame.x + snap.screenVisibleFrame.width) - (snap.frame.x + snap.frame.width))
-      let probeY = CGFloat(snap.frame.y) + CGFloat(snap.frame.height) * 0.62
-
-      let order: [WindowSideEdge]
-      if let petCenter {
-        let distLeft = abs(petCenter.x - CGFloat(snap.frame.x))
-        let distRight = abs(petCenter.x - CGFloat(snap.frame.x + snap.frame.width))
-        order = (distLeft <= distRight) ? [.left, .right] : [.right, .left]
-      } else {
-        order = (preferredEdge == .left) ? [.left, .right] : [.right, .left]
-      }
-      for edge in order {
-        let clearance = (edge == .left) ? leftClear : rightClear
-        guard clearance >= minClearance else { continue }
-        let borderProbeX = (edge == .left)
-          ? (CGFloat(snap.frame.x) + 4.0)
-          : (CGFloat(snap.frame.x + snap.frame.width) - 4.0)
-        let outsideProbeX = (edge == .left)
-          ? (CGFloat(snap.frame.x) - 24.0)
-          : (CGFloat(snap.frame.x + snap.frame.width) + 24.0)
-        let borderPt = NSPoint(x: borderProbeX, y: probeY)
-        let outsidePt = NSPoint(x: outsideProbeX, y: probeY)
-        let borderOccluded = higherRects.contains(where: { $0.contains(borderPt) })
-        let outsideOccluded = higherRects.contains(where: { $0.contains(outsidePt) })
-        if !borderOccluded && !outsideOccluded {
-          return edge
-        }
-      }
-      return nil
-    }
-
-    if let synthetic = syntheticOverride {
-      if let edge = pickClearEdge(for: synthetic, higherRects: []) {
-        return SidePeekWindowTarget(window: synthetic, edge: edge)
-      }
-      return nil
-    }
-
-    guard let infoList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]] else {
-      return nil
-    }
-
-    let screens = NSScreen.screens
-    guard !screens.isEmpty else { return nil }
-    let primaryScreen = screens.first(where: { abs($0.frame.origin.x) < 0.5 && abs($0.frame.origin.y) < 0.5 }) ?? screens[0]
-    let primaryHeight = primaryScreen.frame.height
-    let ignoredOwners: Set<String> = [
-      "Window Server", "Dock", "Control Center", "Notification Center", "SystemUIServer", "Spotlight",
-    ]
-
-    var higherWindowRects: [NSRect] = []
-    var fallbackOwnWindowTarget: SidePeekWindowTarget? = nil
-
-    for dict in infoList {
-      guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
-            let pid = dict[kCGWindowOwnerPID as String] as? pid_t,
-            let winNum = dict[kCGWindowNumber as String] as? Int,
-            !excludedWindowNumbers.contains(winNum),
-            let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
-            let qRect = CGRect(dictionaryRepresentation: boundsDict),
-            qRect.width >= 160, qRect.height >= 120 else {
-        continue
-      }
-      if let alpha = dict[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
-      let ownerName = (dict[kCGWindowOwnerName as String] as? String) ?? ""
-      if ignoredOwners.contains(ownerName) { continue }
-
-      let appKitY = primaryHeight - qRect.origin.y - qRect.height
-      let appKitRect = NSRect(x: qRect.origin.x, y: appKitY, width: qRect.width, height: qRect.height)
-      let containingScreen = screens.max(by: { a, b in
-        let ia = a.frame.intersection(appKitRect)
-        let ib = b.frame.intersection(appKitRect)
-        return (ia.isNull ? 0 : ia.width * ia.height) < (ib.isNull ? 0 : ib.width * ib.height)
-      }) ?? primaryScreen
-      let sf = containingScreen.frame
-      let vf = containingScreen.visibleFrame
-      let isFullscreen = (appKitRect.width >= sf.width * 0.97 && appKitRect.height >= sf.height * 0.94)
-
-      let snap = WindowGeometrySnapshot(
-        windowNumber: winNum,
-        ownerPID: Int32(pid),
-        ownerName: ownerName.isEmpty ? "应用窗口" : ownerName,
-        bundleId: (pid == lastExternalPID) ? lastExternalBundleId : "",
-        frame: CoreRect(x: appKitRect.origin.x, y: appKitRect.origin.y, width: appKitRect.width, height: appKitRect.height),
-        screenVisibleFrame: CoreRect(x: vf.origin.x, y: vf.origin.y, width: vf.width, height: vf.height),
-        isOnScreen: true,
-        isMinimized: false,
-        isFullscreen: isFullscreen,
-        capturedAtMs: nowMs
+    return scanSync(caller: "bestWindowForSidePeek.sync", excluded: excludedWindowNumbers, nowMs: nowMs)
+      .bestForSidePeek(
+        ownPID: ownPID, preferredEdge: preferredEdge, petCenter: petCenter,
+        minClearance: minClearance, minWindowHeight: minWindowHeight
       )
-
-      if let edge = pickClearEdge(for: snap, higherRects: higherWindowRects) {
-        let candidate = SidePeekWindowTarget(window: snap, edge: edge)
-        if pid != ownPID {
-          return candidate
-        }
-        if fallbackOwnWindowTarget == nil {
-          fallbackOwnWindowTarget = candidate
-        }
-      }
-      higherWindowRects.append(appKitRect)
-    }
-
-    return fallbackOwnWindowTarget
   }
 
-  /// Non-blocking off-main-thread variant of `queryTrackedSidePeekStatus` for periodic side-peek tracking.
   public func queryTrackedSidePeekStatusAsync(
-    windowNumber: Int,
-    edge: WindowSideEdge,
-    targetCenterY: CGFloat,
-    excludedWindowNumbers: Set<Int> = [],
-    minClearance: CGFloat = 52.0,
-    nowMs: Int64 = CoreClock.nowMs(),
+    windowNumber: Int, edge: WindowSideEdge, targetCenterY: CGFloat, excludedWindowNumbers: Set<Int> = [],
+    minClearance: CGFloat = 52.0, nowMs: Int64 = CoreClock.nowMs(),
     completion: @escaping @MainActor (TrackedSidePeekStatus) -> Void
   ) {
-    guard isEnabled else {
-      completion(.vanished)
-      return
-    }
-    if syntheticOverride != nil {
-      completion(queryTrackedSidePeekStatus(
-        windowNumber: windowNumber,
-        edge: edge,
-        targetCenterY: targetCenterY,
-        excludedWindowNumbers: excludedWindowNumbers,
-        minClearance: minClearance,
-        nowMs: nowMs
-      ))
-      return
-    }
-    guard !isSidePeekQueryInFlight else { return }
+    guard isEnabled else { return completion(.vanished) }
+    guard !isSidePeekQueryInFlight || syntheticOverride != nil else { return }
     isSidePeekQueryInFlight = true
-    let screens = Self.captureScreenGeometries()
-    let extPID = lastExternalPID
-    let extBundle = lastExternalBundleId
-    windowQueryQueue.async { [weak self] in
-      let t0 = CACurrentMediaTime()
-      let (status, winCount) = Self.queryTrackedSidePeekStatusOffMain(
-        windowNumber: windowNumber,
-        edge: edge,
-        targetCenterY: targetCenterY,
-        excludedWindowNumbers: excludedWindowNumbers,
-        minClearance: minClearance,
-        screens: screens,
-        lastExternalPID: extPID,
-        lastExternalBundleId: extBundle,
-        nowMs: nowMs
-      )
-      PetPerfLogger.shared.recordWindowListIPC(
-        caller: "trackedSidePeek",
-        ms: (CACurrentMediaTime() - t0) * 1000.0,
-        windowCount: winCount,
-        onMainThread: false
-      )
-      DispatchQueue.main.async { [weak self] in
-        MainActor.assumeIsolated {
-          self?.isSidePeekQueryInFlight = false
-          completion(status)
-        }
-      }
+    query(caller: "trackedSidePeek", excluded: excludedWindowNumbers, nowMs: nowMs) { scan in
+      scan.trackedSide(windowNumber: windowNumber, edge: edge, targetCenterY: targetCenterY, minClearance: minClearance)
+    } receive: { [weak self] status, result, current in
+      self?.isSidePeekQueryInFlight = false
+      guard current, result != .failed else { return false }
+      completion(status)
+      return true
     }
   }
 
-  /// Tracks the exact `windowNumber` + side edge currently hosting a `peek.edge` session in real time.
   public func queryTrackedSidePeekStatus(
-    windowNumber: Int,
-    edge: WindowSideEdge,
-    targetCenterY: CGFloat,
-    excludedWindowNumbers: Set<Int> = [],
-    minClearance: CGFloat = 52.0,
-    nowMs: Int64 = CoreClock.nowMs()
+    windowNumber: Int, edge: WindowSideEdge, targetCenterY: CGFloat, excludedWindowNumbers: Set<Int> = [],
+    minClearance: CGFloat = 52.0, nowMs: Int64 = CoreClock.nowMs()
   ) -> TrackedSidePeekStatus {
     guard isEnabled else { return .vanished }
-
-    if let synthetic = syntheticOverride {
-      guard synthetic.windowNumber == windowNumber, synthetic.isOnScreen, !synthetic.isMinimized else {
-        return .vanished
-      }
-      let clearance = (edge == .left)
-        ? CGFloat(synthetic.frame.x - synthetic.screenVisibleFrame.x)
-        : CGFloat((synthetic.screenVisibleFrame.x + synthetic.screenVisibleFrame.width) - (synthetic.frame.x + synthetic.frame.width))
-      if synthetic.isFullscreen || clearance < minClearance || synthetic.frame.height < 150 {
-        return .clearanceTooTight(synthetic)
-      }
-      return .visible(synthetic)
-    }
-
-    let t0 = CACurrentMediaTime()
-    let (status, winCount) = Self.queryTrackedSidePeekStatusOffMain(
-      windowNumber: windowNumber,
-      edge: edge,
-      targetCenterY: targetCenterY,
-      excludedWindowNumbers: excludedWindowNumbers,
-      minClearance: minClearance,
-      screens: Self.captureScreenGeometries(),
-      lastExternalPID: lastExternalPID,
-      lastExternalBundleId: lastExternalBundleId,
-      nowMs: nowMs
-    )
-    PetPerfLogger.shared.recordWindowListIPC(
-      caller: "trackedSidePeek.sync",
-      ms: (CACurrentMediaTime() - t0) * 1000.0,
-      windowCount: winCount,
-      onMainThread: Thread.isMainThread
-    )
-    return status
-  }
-
-  private nonisolated static func queryTrackedSidePeekStatusOffMain(
-    windowNumber: Int,
-    edge: WindowSideEdge,
-    targetCenterY: CGFloat,
-    excludedWindowNumbers: Set<Int>,
-    minClearance: CGFloat,
-    screens: [ScreenGeomSnapshot],
-    lastExternalPID: pid_t?,
-    lastExternalBundleId: String,
-    nowMs: Int64
-  ) -> (TrackedSidePeekStatus, Int) {
-    guard !screens.isEmpty else { return (.vanished, 0) }
-    guard let infoList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]] else {
-      return (.vanished, 0)
-    }
-
-    let primaryScreen = screens.first(where: { abs($0.frame.origin.x) < 0.5 && abs($0.frame.origin.y) < 0.5 }) ?? screens[0]
-    let primaryHeight = primaryScreen.frame.height
-    let ignoredOwners: Set<String> = [
-      "Window Server", "Dock", "Control Center", "Notification Center", "SystemUIServer", "Spotlight",
-    ]
-
-    var higherWindowRects: [CGRect] = []
-    for dict in infoList {
-      guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
-            let pid = dict[kCGWindowOwnerPID as String] as? pid_t,
-            let winNum = dict[kCGWindowNumber as String] as? Int,
-            !excludedWindowNumbers.contains(winNum),
-            let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
-            let qRect = CGRect(dictionaryRepresentation: boundsDict),
-            qRect.width >= 120, qRect.height >= 90 else {
-        continue
-      }
-      if let alpha = dict[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
-      let ownerName = (dict[kCGWindowOwnerName as String] as? String) ?? ""
-      if ignoredOwners.contains(ownerName) { continue }
-
-      let appKitY = primaryHeight - qRect.origin.y - qRect.height
-      let appKitRect = CGRect(x: qRect.origin.x, y: appKitY, width: qRect.width, height: qRect.height)
-
-      if winNum == windowNumber {
-        let containingScreen = screens.max(by: { a, b in
-          let ia = a.frame.intersection(appKitRect)
-          let ib = b.frame.intersection(appKitRect)
-          return (ia.isNull ? 0 : ia.width * ia.height) < (ib.isNull ? 0 : ib.width * ib.height)
-        }) ?? primaryScreen
-        let sf = containingScreen.frame
-        let vf = containingScreen.visibleFrame
-        let isFullscreen = (appKitRect.width >= sf.width * 0.97 && appKitRect.height >= sf.height * 0.94)
-        let snap = WindowGeometrySnapshot(
-          windowNumber: winNum,
-          ownerPID: Int32(pid),
-          ownerName: ownerName.isEmpty ? "应用窗口" : ownerName,
-          bundleId: (pid == lastExternalPID) ? lastExternalBundleId : "",
-          frame: CoreRect(x: appKitRect.origin.x, y: appKitRect.origin.y, width: appKitRect.width, height: appKitRect.height),
-          screenVisibleFrame: CoreRect(x: vf.origin.x, y: vf.origin.y, width: vf.width, height: vf.height),
-          isOnScreen: true,
-          isMinimized: false,
-          isFullscreen: isFullscreen,
-          capturedAtMs: nowMs
-        )
-        let clearance = (edge == .left) ? (appKitRect.minX - vf.minX) : (vf.maxX - appKitRect.maxX)
-        if isFullscreen || clearance < minClearance || appKitRect.height < 150 {
-          return (.clearanceTooTight(snap), infoList.count)
-        }
-        let clampedProbeY = min(max(targetCenterY, appKitRect.minY + 32.0), appKitRect.maxY - 32.0)
-        let borderProbeX = (edge == .left) ? (appKitRect.minX + 4.0) : (appKitRect.maxX - 4.0)
-        let probePt = CGPoint(x: borderProbeX, y: clampedProbeY)
-        if higherWindowRects.contains(where: { $0.contains(probePt) }) {
-          return (.occluded(snap), infoList.count)
-        }
-        return (.visible(snap), infoList.count)
-      }
-
-      higherWindowRects.append(appKitRect)
-    }
-
-    return (.vanished, infoList.count)
+    return scanSync(caller: "trackedSidePeek.sync", excluded: excludedWindowNumbers, nowMs: nowMs)
+      .trackedSide(windowNumber: windowNumber, edge: edge, targetCenterY: targetCenterY, minClearance: minClearance)
   }
 }

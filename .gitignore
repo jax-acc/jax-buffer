@@ -16,9 +16,9 @@ Packages/PetCore/.build/
 Packages/PetCore/.swiftpm/
 
 # Keep source footage, processing intermediates and review exports outside the app.
-/Sources/JaxBufferApp/Resources/**/*.[mM][pP]4
-/Sources/JaxBufferApp/Resources/**/*.[mM][oO][vV]
-/Sources/JaxBufferApp/Resources/**/*.mkv
-/Sources/JaxBufferApp/Resources/**/*.webm
-/Sources/JaxBufferApp/Resources/**/*.npy
-/Sources/JaxBufferApp/Resources/**/compile_receipt.json
+/assets/**/*.[mM][pP]4
+/assets/**/*.[mM][oO][vV]
+/assets/**/*.mkv
+/assets/**/*.webm
+/assets/**/*.npy
+/assets/**/compile_receipt.json

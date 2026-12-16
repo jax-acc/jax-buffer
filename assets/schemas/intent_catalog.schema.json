@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Jax Buffer intent catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "intents", "reservedPose", "pluginTitles", "pokeCounterIntents", "independentAI", "directChatExtras"],
+  "properties": {
+    "schemaVersion": {"type": "integer", "const": 1},
+    "intents": {"type": "array", "items": {"$ref": "#/$defs/intent"}, "minItems": 1, "maxItems": 128},
+    "reservedPose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intentId", "title", "menuTitle", "tooltip"],
+      "properties": {
+        "intentId": {"type": "string", "const": "pose.typing_work"},
+        "title": {"$ref": "#/$defs/text"},
+        "menuTitle": {"$ref": "#/$defs/text"},
+        "tooltip": {"$ref": "#/$defs/text"}
+      }
+    },
+    "pluginTitles": {"type": "object", "additionalProperties": {"$ref": "#/$defs/text"}},
+    "pokeCounterIntents": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/id"},
+      "minItems": 1,
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "independentAI": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/id"},
+      "minItems": 1,
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "directChatExtras": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/id"},
+      "minItems": 1,
+      "maxItems": 128,
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$"},
+    "text": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^(?=.*\\S)[^\\x00-\\x1f]+$"},
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intentId", "title", "group", "priorityCap"],
+      "properties": {
+        "intentId": {"$ref": "#/$defs/id"},
+        "title": {"$ref": "#/$defs/text"},
+        "group": {"type": "string", "enum": ["other", "dance", "water", "chinRest", "martial", "tsundere"]},
+        "priorityCap": {"type": "integer", "minimum": 1, "maximum": 3},
+        "tooltip": {"$ref": "#/$defs/text"},
+        "clipAsset": {"type": "string", "pattern": "^clips/[a-z0-9_/-]+[.]webp$"},
+        "audioSync": {"$ref": "#/$defs/audioSync"}
+      }
+    },
+    "audioSync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "audioKey", "sampleRate"],
+      "properties": {
+        "mode": {"type": "string", "enum": ["audioClocked", "accompaniment"]},
+        "audioKey": {"$ref": "#/$defs/id"},
+        "sampleRate": {"type": "integer", "enum": [48000, 44100]},
+        "samplesPerFrame": {"type": "integer", "const": 800}
+      }
+    }
+  }
+}

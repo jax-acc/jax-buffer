@@ -148,10 +148,11 @@ public struct PetStateTransitionRequest: Equatable, Sendable {
   ) {
     self.targetIntent = targetIntent
     self.source = source
-    self.priority = priority ?? source.defaultPriority
+    // Numeric overrides can only reduce the authority of the actual writer.
+    self.priority = max(source.defaultPriority, priority ?? source.defaultPriority)
     self.reason = reason
-    self.locksMidair = locksMidair
-    self.isNaturalCompletionReturn = isNaturalCompletionReturn
+    self.locksMidair = locksMidair && (source == .pickupLift || source == .gravityFall)
+    self.isNaturalCompletionReturn = isNaturalCompletionReturn && targetIntent == "idle.front"
     self.applyRefractoryLock = applyRefractoryLock
     self.requestedHoldSeconds = requestedHoldSeconds
   }
@@ -306,6 +307,7 @@ public final class PetActionStateMachine {
   public private(set) var phase: PetLifecyclePhase = .resting
   public private(set) var transitionGeneration: UInt64 = 0
   public private(set) var activeOwnerPriority: PetActionPriority = .p3Autonomous
+  private var activeWriter: PetStateWriteSource?
   public private(set) var activeQBESceneKey: String? = nil
   public private(set) var bufferedExitInput: BufferedExitInput? = nil
 
@@ -544,10 +546,17 @@ public final class PetActionStateMachine {
     _ request: PetStateTransitionRequest,
     hasAuthoredTransitionSegments: Bool = false,
     transitionDurationMs: Int64 = 0,
+    continuingGeneration: UInt64? = nil,
     nowMs explicitNowMs: Int64? = nil
   ) -> PetArbitrationVerdict {
     let now = explicitNowMs ?? nowMsProvider()
     stimulusField.advance(to: now)
+
+    if let generation = continuingGeneration,
+       generation != transitionGeneration || request.source != activeWriter {
+      arbitrationRejectCount += 1
+      return .reject(reason: "原动作已被替换")
+    }
 
     // 1. P0 Physical & Safety Override ALWAYS preempts unconditionally!
     if request.priority == .p0PhysicalOrSafety {
@@ -665,6 +674,13 @@ public final class PetActionStateMachine {
       if lastUserInteractionAtMs > 0 && (now - lastUserInteractionAtMs) < config.autonomousPostInteractionGraceMs {
         arbitrationRejectCount += 1
         return .reject(reason: "用户刚互动完保护期内，拦截 P3 自主抢占")
+      }
+      // The host supplies this generation only on actual completion or expiry.
+      // A continuation still passes QBE, interaction grace and owner checks above/below.
+      if continuingGeneration == transitionGeneration, activeOwnerPriority == .p3Autonomous,
+         case .performing(let intent) = phase, intent == currentIntent {
+        return commitAcceptedTransition(request, hasAuthoredTransitionSegments: hasAuthoredTransitionSegments,
+                                        transitionDurationMs: transitionDurationMs, now: now)
       }
       let currentScript = scriptRegistry.script(for: currentIntent)
       if phase != .resting {
@@ -1244,6 +1260,7 @@ public final class PetActionStateMachine {
     transitionGeneration &+= 1
     currentIntent = request.targetIntent
     activeOwnerPriority = (request.targetIntent == "idle.front") ? .p3Autonomous : request.priority
+    activeWriter = request.source
     activeQBESceneKey = nil
     bufferedExitInput = nil
     switch request.source {

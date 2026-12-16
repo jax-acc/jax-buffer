@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Enforces sandboxed path resolution inside character/audio packs so malicious
@@ -39,14 +40,67 @@ public enum PackPathSecurity {
       .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
   }
 
-  /// Resolves `relativePath` strictly inside `baseDirectory`, returning `nil` if
-  /// the standardized or symlink-resolved target escapes the root directory.
-  public static func resolveSafeURL(relativePath: String, inside baseDirectory: URL) -> URL? {
+  /// Single source of truth for resolving visual asset relative path candidates across
+  /// `PackRegistry`, stage renderers, and background prewarmers.
+  public static func visualAssetCandidates(for relativePath: String) -> [String] {
+    if !(relativePath as NSString).pathExtension.isEmpty {
+      return [relativePath, "images/\(relativePath)"]
+    }
+    return [
+      relativePath,
+      "images/\(relativePath)",
+      "\(relativePath).png",
+      "images/\(relativePath).png",
+      "\(relativePath).webp",
+      "images/\(relativePath).webp",
+    ]
+  }
+
+  /// True iff `url` resolves to an existing regular file (explicitly rejecting directories
+  /// so a same-named directory in a higher-priority pack never shadows a real asset below).
+  public static func isRegularFile(_ url: URL) -> Bool {
+    var st = stat()
+    guard stat(url.path, &st) == 0 else { return false }
+    return (st.st_mode & S_IFMT) == S_IFREG
+  }
+
+  /// Canonicalizes a pack root directory once so callers resolving multiple candidate
+  /// relative paths do not repeat redundant symlink resolution on the root directory.
+  public static func canonicalRootDirectory(_ baseDirectory: URL) -> URL {
+    baseDirectory.standardizedFileURL.resolvingSymlinksInPath()
+  }
+
+  /// Resolves `relativePath` strictly inside an already-canonicalized `root`, returning
+  /// `nil` if the standardized or symlink-resolved target escapes the root directory.
+  public static func resolveSafeURL(relativePath: String, insideCanonicalRoot root: URL) -> URL? {
     guard isSafeFilePath(relativePath) else { return nil }
-    let root = baseDirectory.standardizedFileURL.resolvingSymlinksInPath()
     let candidate = root.appendingPathComponent(relativePath).standardizedFileURL.resolvingSymlinksInPath()
     let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
     guard candidate.path.hasPrefix(rootPrefix) else { return nil }
     return candidate
+  }
+
+  /// Single source of truth for locating a regular visual asset file across prioritized
+  /// already-canonicalized pack root directories.
+  public static func resolveRegularVisualFile(
+    named name: String,
+    inCanonicalDirectories canonicalDirectories: [URL]
+  ) -> URL? {
+    let candidates = visualAssetCandidates(for: name)
+    for canonicalRoot in canonicalDirectories {
+      for rel in candidates {
+        if let safeURL = resolveSafeURL(relativePath: rel, insideCanonicalRoot: canonicalRoot),
+           isRegularFile(safeURL) {
+          return safeURL
+        }
+      }
+    }
+    return nil
+  }
+
+  /// Resolves `relativePath` strictly inside `baseDirectory`, returning `nil` if
+  /// the standardized or symlink-resolved target escapes the root directory.
+  public static func resolveSafeURL(relativePath: String, inside baseDirectory: URL) -> URL? {
+    resolveSafeURL(relativePath: relativePath, insideCanonicalRoot: canonicalRootDirectory(baseDirectory))
   }
 }

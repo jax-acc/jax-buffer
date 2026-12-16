@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Jax Buffer V2 — Pure-Native SwiftPM macOS Release Build,
+# Jax Buffer — Pure-Native SwiftPM macOS Release Build,
 #                 Developer ID Hardened Runtime Signing, DMG Packaging,
 #                 Apple Notarization & Gatekeeper Verification
 #
@@ -12,14 +12,15 @@
 #   ./scripts/release_macos.sh [options]
 #
 # Options:
-#   --version <X.Y.Z>         Release version string (default: 2.0.0)
-#   --build <N>               CFBundleVersion build number (default: 2)
+#   --version <X.Y.Z>         Release version string (default: 2.1.0)
+#   --build <N>               CFBundleVersion build number (default: 3)
 #   --arches <universal|all>  Package universal DMG only (default) or all 3 arch DMGs
 #   --identity <NAME>         Code signing identity (env: DEVELOPER_ID_IDENTITY)
 #   --notary-profile <NAME>   notarytool Keychain profile (default: jax-notary)
 #   --out-dir <DIR>           Output directory (default: build/release/v<VER>)
 #   --skip-build              Reuse existing built arm64 & x86_64 release binaries
-#   --dry-run                 Build + verify slices + package DMG without Developer ID signing/notarization
+#   --dry-run                 Verify unsigned release in a fresh subdirectory of
+#                             --out-dir or build/release-dry-run (no notarization)
 #   -h, --help                Show help
 # ==============================================================================
 set -euo pipefail
@@ -32,8 +33,8 @@ BUNDLE_ID="top.jaxcn.buffer"
 MIN_MACOS="14.0"
 ENTITLEMENTS_FILE="${SCRIPT_DIR}/Release.entitlements"
 
-VERSION="2.0.0"
-BUILD_NUMBER="2"
+VERSION="2.1.0"
+BUILD_NUMBER="3"
 ARCH_MODE="universal"
 IDENTITY="${DEVELOPER_ID_IDENTITY:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-jax-notary}"
@@ -77,8 +78,17 @@ if [[ ! -f "${ENTITLEMENTS_FILE}" ]]; then
   exit 1
 fi
 
-OUT_DIR="${OUT_DIR:-${APP_ROOT}/build/release/v${VERSION}}"
-WORK_DIR="${OUT_DIR}/_work"
+if [[ ! "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ || ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+  err "Expected --version X.Y.Z and a numeric --build"
+  exit 2
+fi
+if [[ "$DRY_RUN" == true ]]; then
+  # Even an explicit --out-dir pointing at a published release must be safe.
+  OUT_DIR="${OUT_DIR:-${APP_ROOT}/build/release-dry-run}"
+else
+  OUT_DIR="${OUT_DIR:-${APP_ROOT}/build/release/v${VERSION}}"
+fi
+[[ "$OUT_DIR" == /* ]] || OUT_DIR="$PWD/$OUT_DIR"
 
 # 1. Verify signing identity & notarytool profile before compiling
 if [[ "${DRY_RUN}" == false ]]; then
@@ -90,7 +100,7 @@ if [[ "${DRY_RUN}" == false ]]; then
     err "Install your Developer ID Application certificate or pass --identity \"Developer ID Application: ...\"."
     exit 1
   fi
-  if ! security find-identity -v -p codesigning | grep -Fq "\"${IDENTITY}\""; then
+  if [[ "${IDENTITY}" != "Developer ID Application: "* ]] || ! security find-identity -v -p codesigning | grep -F "\"${IDENTITY}\"" >/dev/null; then
     err "Signing identity not found or invalid in Keychain: ${IDENTITY}"
     exit 1
   fi
@@ -112,22 +122,32 @@ log "Running runtime asset integrity check..."
 python3 scripts/check_runtime_assets.py
 ok "Runtime asset manifest verified."
 
-rm -rf "${WORK_DIR}"
-mkdir -p "${WORK_DIR}" "${OUT_DIR}"
+mkdir -p "${OUT_DIR}"
+if [[ "$DRY_RUN" == true ]]; then
+  OUT_DIR="$(mktemp -d "${OUT_DIR}/v${VERSION}-dry-run.XXXXXXXX")"
+fi
+WORK_DIR="$(mktemp -d "${OUT_DIR}/.jax-release.XXXXXXXX")"
+if [[ "$DRY_RUN" == true ]]; then
+  trap 'rm -rf "$WORK_DIR"' EXIT
+fi
 
 # 3. Compile arm64 and x86_64 SwiftPM Release executables
 ARM64_TRIPLE="arm64-apple-macosx${MIN_MACOS}"
 X64_TRIPLE="x86_64-apple-macosx${MIN_MACOS}"
 
+# The packaged executable has no use for a developer's source path.
+BUILD_OPTIONS=(--scratch-path "${SWIFTPM_SCRATCH_PATH:-$APP_ROOT/.build}" -c release
+  -Xswiftc -DJAX_BUFFER_DISTRIBUTION -Xswiftc -file-prefix-map -Xswiftc "$APP_ROOT=."
+  -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors)
 if [[ "${SKIP_BUILD}" == false ]]; then
   log "Building Release executable for ${ARM64_TRIPLE}..."
-  swift build -c release --triple "${ARM64_TRIPLE}"
+  swift build "${BUILD_OPTIONS[@]}" --triple "${ARM64_TRIPLE}"
   log "Building Release executable for ${X64_TRIPLE}..."
-  swift build -c release --triple "${X64_TRIPLE}"
+  swift build "${BUILD_OPTIONS[@]}" --triple "${X64_TRIPLE}"
 fi
 
-ARM64_BIN="$(swift build -c release --triple "${ARM64_TRIPLE}" --show-bin-path)/JaxBufferApp"
-X64_BIN="$(swift build -c release --triple "${X64_TRIPLE}" --show-bin-path)/JaxBufferApp"
+ARM64_BIN="$(swift build "${BUILD_OPTIONS[@]}" --triple "${ARM64_TRIPLE}" --show-bin-path)/JaxBufferApp"
+X64_BIN="$(swift build "${BUILD_OPTIONS[@]}" --triple "${X64_TRIPLE}" --show-bin-path)/JaxBufferApp"
 
 if [[ ! -x "${ARM64_BIN}" || ! -x "${X64_BIN}" ]]; then
   err "Missing built Release binaries:"
@@ -170,13 +190,7 @@ assemble_app_bundle() {
   esac
   chmod +x "${macos_dir}/${EXEC_NAME}"
 
-  ditto "${APP_ROOT}/Sources/JaxBufferApp/Resources/BuiltInPacks" "${res_dir}/BuiltInPacks"
-  ditto "${APP_ROOT}/Sources/JaxBufferApp/Resources/PluginPacks" "${res_dir}/PluginPacks"
-  ditto "${APP_ROOT}/Sources/JaxBufferApp/Resources/AppIcons" "${res_dir}/AppIcons"
-  cp "${APP_ROOT}/Sources/JaxBufferApp/Resources/AppIcons/AppIcon.icns" "${res_dir}/AppIcon.icns"
-
-  # Strip any stray Finder metadata
-  find "${app_path}" -name ".DS_Store" -delete
+  "${SCRIPT_DIR}/stage_macos_assets.sh" "${res_dir}"
 
   cat > "${contents}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -240,8 +254,23 @@ verify_app_bundle() {
     exit 1
   fi
 
+  if ! LC_ALL=C grep -aFq -- "--validate-runtime-assets" "$main_bin"; then
+    err "Executable predates the shared asset layout. Rebuild without --skip-build."
+    exit 1
+  fi
+  if LC_ALL=C grep -aFq -e "/Users/" -e "$APP_ROOT/" "$main_bin"; then
+    err "Personal local path found in executable!"
+    exit 1
+  fi
   if grep -rnI --include="*.plist" --include="*.json" "/Users/" "${app_path}/Contents" 2>/dev/null; then
     err "Personal local path found in bundle metadata!"
+    exit 1
+  fi
+
+  if [[ ! -f "${app_path}/Contents/Resources/assets/runtime_assets_manifest.json" ||
+        ! -f "${app_path}/Contents/Resources/AppIcon.icns" ||
+        "$(ls -A "${app_path}/Contents/Resources" | wc -l)" -ne 2 ]]; then
+    err "Unexpected resource layout: ${app_path}"
     exit 1
   fi
 
@@ -299,11 +328,23 @@ create_dmg_for_app() {
 
   local stage_dir="${WORK_DIR}/dmg_stage_$(basename "${dmg_path}" .dmg)"
   local rw_dmg="${WORK_DIR}/rw_$(basename "${dmg_path}")"
-  rm -rf "${stage_dir}" "${rw_dmg}" "${dmg_path}"
+  # All paths live under this invocation's fresh WORK_DIR.
   mkdir -p "${stage_dir}"
 
   ditto "${app_path}" "${stage_dir}/${APP_NAME}.app"
   ln -s /Applications "${stage_dir}/Applications"
+
+  if [[ "$DRY_RUN" == true ]]; then
+    # Build a real HFS+ image without mounting a volume or driving Finder in CI.
+    cp "$stage_dir/$APP_NAME.app/Contents/Resources/AppIcon.icns" "$stage_dir/.VolumeIcon.icns"
+    hdiutil makehybrid -hfs -hfs-volume-name "$vol_name" -o "$rw_dmg" "$stage_dir" >/dev/null
+    hdiutil convert "$rw_dmg" -format UDZO -imagekey zlib-level=9 -o "$dmg_path" >/dev/null
+    hdiutil verify "$dmg_path" >/dev/null
+    rm -f "$rw_dmg"
+    rm -rf "$stage_dir"
+    ok "Verified dry-run DMG: $dmg_path"
+    return
+  fi
 
   local size_kb
   size_kb="$(du -sk "${stage_dir}" | awk '{print $1}')"
@@ -456,8 +497,12 @@ for target in "${ARCH_TARGETS[@]}"; do
     codesign --verify --deep --strict "${STAGE_APP}"
   fi
 
+  if [[ "$target" == universal || "$target" == "$(uname -m)" ]]; then
+    "${STAGE_APP}/Contents/MacOS/${EXEC_NAME}" --validate-runtime-assets
+  fi
+
   DMG_NAME="JaxBuffer-v${VERSION}-macos-${target}.dmg"
-  DMG_FILE="${OUT_DIR}/${DMG_NAME}"
+  DMG_FILE="${WORK_DIR}/${DMG_NAME}"
   VOL_LABEL="${APP_NAME} ${VERSION}"
   create_dmg_for_app "${STAGE_APP}" "${DMG_FILE}" "${VOL_LABEL}"
 
@@ -511,9 +556,11 @@ fi
 
 log "Generating SHA256SUMS.txt..."
 (
-  cd "${OUT_DIR}"
+  cd "${WORK_DIR}"
   shasum -a 256 "${BUILT_NAMES[@]}" > SHA256SUMS.txt
 )
+# Leave existing artifacts intact through signing, notarization and verification.
+mv -f "${BUILT_DMGS[@]}" "${WORK_DIR}/SHA256SUMS.txt" "${OUT_DIR}/"
 rm -rf "${WORK_DIR}"
 
 echo ""

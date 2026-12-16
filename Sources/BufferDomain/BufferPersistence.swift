@@ -1,9 +1,19 @@
 import Foundation
 import PetCore
+import os
 
 public protocol BufferPersistence: Sendable {
   func load() throws -> BufferSnapshot?
+  /// Replace the entire committed snapshot atomically. On error the previous
+  /// snapshot must remain readable. BufferStore publishes only after success.
   func save(_ snapshot: BufferSnapshot) throws
+}
+
+extension BufferAttachment {
+  var managedPaths: [String] {
+    if let thumbnailPath { return [path, thumbnailPath] }
+    return [path]
+  }
 }
 
 /// Safe physical attachment file cleaner invoked when belly items are permanently removed.
@@ -16,7 +26,19 @@ public final class SandboxedAttachmentFileCleaner: AttachmentFileCleaner, Sendab
   public let allowedRoots: [URL]
 
   public init(allowedRoots: [URL]) {
-    self.allowedRoots = allowedRoots.map { $0.standardizedFileURL.resolvingSymlinksInPath() }
+    // Vault directories are created lazily. Resolve the existing ancestor once
+    // so aliases such as /private/tmp and /tmp match even before first import.
+    self.allowedRoots = allowedRoots.filter(\.isFileURL).map { root in
+      var ancestor = root.standardizedFileURL
+      var suffix: [String] = []
+      while ancestor.pathComponents.count > 1, !FileManager.default.fileExists(atPath: ancestor.path) {
+        suffix.append(ancestor.lastPathComponent)
+        ancestor.deleteLastPathComponent()
+      }
+      return suffix.reversed().reduce(ancestor.resolvingSymlinksInPath()) {
+        $0.appendingPathComponent($1, isDirectory: true)
+      }
+    }
   }
 
   public static func defaultCleaner() -> SandboxedAttachmentFileCleaner {
@@ -33,13 +55,15 @@ public final class SandboxedAttachmentFileCleaner: AttachmentFileCleaner, Sendab
     let fm = FileManager.default
     var deleted = 0
     for raw in paths where !raw.isEmpty {
-      let target = URL(fileURLWithPath: raw).standardizedFileURL.resolvingSymlinksInPath()
+      let file = URL(fileURLWithPath: raw).standardizedFileURL
+      let parent = file.deletingLastPathComponent().resolvingSymlinksInPath()
+      let target = file.resolvingSymlinksInPath()
       let isInsideAllowedRoot = allowedRoots.contains { root in
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        return target.path.hasPrefix(prefix)
+        return (parent.path == root.path || parent.path.hasPrefix(prefix)) && target.path.hasPrefix(prefix)
       }
       guard isInsideAllowedRoot, fm.fileExists(atPath: target.path) else { continue }
-      if (try? fm.removeItem(at: target)) != nil {
+      if (try? fm.removeItem(at: file)) != nil {
         deleted += 1
       }
     }
@@ -47,22 +71,19 @@ public final class SandboxedAttachmentFileCleaner: AttachmentFileCleaner, Sendab
   }
 }
 
-public final class InMemoryBufferPersistence: BufferPersistence, @unchecked Sendable {
-  private let lock = NSLock()
-  private var snapshot: BufferSnapshot?
+public final class InMemoryBufferPersistence: BufferPersistence {
+  private let snapshot: OSAllocatedUnfairLock<BufferSnapshot?>
 
   public init(initial: BufferSnapshot? = nil) {
-    self.snapshot = initial
+    snapshot = OSAllocatedUnfairLock(initialState: initial)
   }
 
   public func load() throws -> BufferSnapshot? {
-    lock.lock(); defer { lock.unlock() }
-    return snapshot
+    snapshot.withLock { $0 }
   }
 
   public func save(_ snapshot: BufferSnapshot) throws {
-    lock.lock(); defer { lock.unlock() }
-    self.snapshot = snapshot
+    self.snapshot.withLock { $0 = snapshot }
   }
 }
 

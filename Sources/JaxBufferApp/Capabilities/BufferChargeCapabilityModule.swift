@@ -1,10 +1,8 @@
 import BufferDomain
 import Cocoa
-import ImageIO
 import Observation
 import PetCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 @MainActor
 @Observable
@@ -29,21 +27,29 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   public private(set) var lastCreatedItemId: String?
   public private(set) var lastPostSwallowTierForTesting: BufferBellyFullnessTier?
   private(set) var activationID: UUID?
+  @ObservationIgnored private var playbackSubscription: PlaybackSubscriptionToken?
   var snapshotMode: BufferChargeDashboardView.Mode?
 
   @ObservationIgnored private weak var runtimeContext: CapabilityRuntimeContext?
   @ObservationIgnored private var snapshotURL: URL?
   @ObservationIgnored private var vault: AttachmentVault?
   @ObservationIgnored private var cleaner: SandboxedAttachmentFileCleaner?
-  @ObservationIgnored private var pendingByID: [String: BufferAttachment] = [:]
+  private struct PendingAttachment {
+    let attachment: BufferAttachment
+    let activationID: UUID
+  }
+  @ObservationIgnored private var pendingByID: [String: PendingAttachment] = [:]
   @ObservationIgnored private var highlightTask: Task<Void, Never>?
+  @ObservationIgnored private weak var activePreDragSource: NativeBufferDragHandleNSView?
+  @ObservationIgnored private var preparedFiles: [String: (revision: Int64, ids: [String], source: NSPoint?)] = [:]
+  @ObservationIgnored private var localRecoveries: [BufferStore.LocalRecovery] = []
   @ObservationIgnored private var deliveredHighlightTask: Task<Void, Never>?
   @ObservationIgnored private var createdHighlightTask: Task<Void, Never>?
-  private struct PendingSpitChoreography {
-    let token: UUID
-    var vortexTriggered: Bool
-    var burstTriggered: Bool
-    let fireBurst: @MainActor () -> Void
+  private struct Swallow {
+    let request: UUID
+    let item: BufferItem
+    let origin: CGPoint
+    var tier: BufferBellyFullnessTier?
   }
 
   /// Strict 60-second freshness window after swallowing during which vigorous shaking spits cards back out.
@@ -57,14 +63,10 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   public private(set) var lastShakeEmptyAirPuffCountForTesting: Int = 0
   public private(set) var lastApproachWasTsundereForTesting: Bool? = nil
 
-  /// Frame-accurate beat anchors for 60fps `buffer_spit.webp` (278f) synchronized with `buffer_vortex_spit.webp` (90f, singularity burst at f=42).
-  private static let spitVortexLaunchFrame: Int = 72
-  private static let spitSingularityBurstFrame: Int = 114
-
-  @ObservationIgnored private var postSwallowTask: Task<Void, Never>?
-  @ObservationIgnored private var autoSwallowFlightTask: Task<Void, Never>?
-  @ObservationIgnored private var pendingSpit: PendingSpitChoreography?
-  @ObservationIgnored private var pendingSpitFallbackTask: Task<Void, Never>?
+  @ObservationIgnored private var swallow: Swallow?
+  @ObservationIgnored private var pendingSpit: (request: UUID, fire: @MainActor () -> Void)?
+  @ObservationIgnored private(set) var patFrames: [Int] = []
+  @ObservationIgnored private let injectedPersistence: (any BufferPersistence)?
   @ObservationIgnored private var recentSwallowPokeUntilMs: Int64 = 0
   @ObservationIgnored private var lastHoverBubbleMs: Int64 = 0
   @ObservationIgnored private var lastShakeWarningMs: Int64 = 0
@@ -76,7 +78,8 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   @ObservationIgnored private var activeApproachTsundere: Bool = false
   @ObservationIgnored private var disabledHintCache: (loaded: Bool, value: String?) = (false, nil)
 
-  public init() {}
+  public init() { injectedPersistence = nil }
+  init(persistence: any BufferPersistence) { injectedPersistence = persistence }
 
   private enum Feedback: String, CaseIterable {
     case ingest, swallow, deliver, spit
@@ -118,34 +121,43 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
     self.runtimeContext = context
     self.vault = vault
     self.cleaner = cleaner
-    activationID = UUID()
-    store = BufferStore(persistence: persistence, attachmentCleaner: cleaner)
-    context.autonomyController?.onPluginOneShotFrameAdvanced = { [weak self] intentId, frameIndex in
-      self?.handlePluginOneShotFrameAdvanced(intentId: intentId, frameIndex: frameIndex)
+    activationID = context.playbackActivation(for: descriptor.id)
+    if let activationID {
+      context.registerDropIntents(Set(Self.pluginSceneScripts.map(\.intentId)),
+                                  moduleId: descriptor.id, activationID: activationID)
+      for effect in [BufferChargeEffects.swallow, BufferChargeEffects.spit] {
+        context.installOverlay(effect, moduleId: descriptor.id, activationID: activationID)
+      }
     }
-    context.autonomyController?.onPluginOneShotEnded = { [weak self] intentId in
-      self?.handlePluginOneShotEnded(intentId: intentId)
-    }
+    let activeStore = BufferStore(persistence: injectedPersistence ?? persistence, attachmentCleaner: cleaner)
+    activeStore.restoreLocalRecoveries(localRecoveries)
+    localRecoveries.removeAll()
+    store = activeStore
   }
 
   public func deactivate(context: CapabilityRuntimeContext) {
     showAccessibilityTipForMixedDrop = false
     guard isActive else { return }
+    activePreDragSource = nil
+    preparedFiles.removeAll()
+    localRecoveries = store?.takeLocalRecoveries() ?? []
+    playbackSubscription?.cancel()
+    playbackSubscription = nil
+    presentedWorkbenchFrame = nil
     highlightTask?.cancel()
     highlightTask = nil
     deliveredHighlightTask?.cancel()
     deliveredHighlightTask = nil
     createdHighlightTask?.cancel()
     createdHighlightTask = nil
-    postSwallowTask?.cancel()
-    postSwallowTask = nil
-    autoSwallowFlightTask?.cancel()
-    autoSwallowFlightTask = nil
-    pendingSpitFallbackTask?.cancel()
-    pendingSpitFallbackTask = nil
+    if let activationID, context.floatingStage.primaryPlaybackIdentity?.ownerActivationID == activationID,
+       let autonomy = context.autonomyController {
+      autonomy.exitPluginIntentForUnload(ownedIntents: [autonomy.currentPrimaryIntent])
+    }
+    context.autonomyController?.endLiftFeedback()
     pendingSpit = nil
-    context.autonomyController?.onPluginOneShotFrameAdvanced = nil
-    context.autonomyController?.onPluginOneShotEnded = nil
+    swallow = nil
+    patFrames.removeAll()
     recentSwallowPokeUntilMs = 0
     continuousShakeSpitCount = 0
     isApproachingInCurrentDrag = false
@@ -156,9 +168,9 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
     lastCreatedItemId = nil
     lastPostSwallowTierForTesting = nil
     ClayBufferFXController.shared.cancelAll()
-    context.floatingStage.clearBufferDropEffects()
+    context.floatingStage.clearDropEffects(owner: activationID)
     context.unmountPluginAssets(moduleId: descriptor.id)
-    discardPendingAttachments(Array(pendingByID.values))
+    discardPendingAttachments(pendingByID.values.map(\.attachment))
     store = nil
     activationID = nil
     snapshotMode = nil
@@ -182,10 +194,15 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   /// Low-level silent card creation (used by fixtures, tests, and internal ingest paths).
   @discardableResult
   public func createCard(text: String, pendingAttachments: [BufferAttachment]) -> BufferItem? {
+    guard let activationID else { return nil }
     var seen: Set<String> = []
-    let attachments = pendingAttachments.compactMap { seen.insert($0.id).inserted ? pendingByID[$0.id] : nil }
-    guard let item = store?.createItem(text: text, attachments: attachments) else { return nil }
-    for attachment in attachments { pendingByID.removeValue(forKey: attachment.id) }
+    for attachment in pendingAttachments {
+      guard seen.insert(attachment.id).inserted, let pending = pendingByID[attachment.id],
+            pending.activationID == activationID, pending.attachment == attachment,
+            AttachmentVault.isRegularFile(at: URL(fileURLWithPath: attachment.path)) else { return nil }
+    }
+    guard let item = store?.createItem(text: text, attachments: pendingAttachments) else { return nil }
+    for attachment in pendingAttachments { pendingByID.removeValue(forKey: attachment.id) }
     return item
   }
 
@@ -196,7 +213,7 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
     guard let item = createCard(text: text, pendingAttachments: pendingAttachments) else { return nil }
     markNewlyCreatedHighlight(item.id)
     if let stage = runtimeContext?.floatingStage, stage.isActive {
-      stage.triggerBufferIngestAura()
+      stage.emitParticles(.travelingGlow)
     }
     playFeedback(.ingest, source: source, strength: 0.24)
     playAudio("swallow")
@@ -205,30 +222,30 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   }
 
   public func ingestPendingFiles(_ urls: [URL]) -> [BufferAttachment] {
-    guard let vault else { return [] }
-    let attachments = urls.compactMap { url -> BufferAttachment? in
-      guard url.isFileURL else { return nil }
+    guard let vault, let activationID else { return [] }
+    var attachments: [BufferAttachment] = []
+    for url in urls {
       let hasAccess = url.startAccessingSecurityScopedResource()
       defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
-      guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-            values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
-      return try? vault.ingestFile(at: url)
+      guard let attachment = try? vault.ingestFile(at: url) else {
+        discardPendingAttachments(attachments)
+        return []
+      }
+      pendingByID[attachment.id] = PendingAttachment(attachment: attachment, activationID: activationID)
+      attachments.append(attachment)
     }
-    for attachment in attachments { pendingByID[attachment.id] = attachment }
     return attachments
   }
 
   public func ingestPendingImageData(_ data: Data) -> BufferAttachment? {
-    guard let vault, let source = CGImageSourceCreateWithData(data as CFData, nil),
-          let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
-          let ext = type.preferredFilenameExtension, CGImageSourceGetCount(source) > 0,
-          let attachment = try? vault.ingestImageData(data, suggestedName: "截图.\(ext)") else { return nil }
-    pendingByID[attachment.id] = attachment
+    guard let vault, let activationID,
+          let attachment = try? vault.ingestImageData(data, suggestedName: "截图") else { return nil }
+    pendingByID[attachment.id] = PendingAttachment(attachment: attachment, activationID: activationID)
     return attachment
   }
 
   func discardPendingAttachments(_ attachments: [BufferAttachment]) {
-    let paths = attachments.compactMap { pendingByID.removeValue(forKey: $0.id) }.flatMap {
+    let paths = attachments.compactMap { pendingByID.removeValue(forKey: $0.id)?.attachment }.flatMap {
       [$0.path] + ($0.thumbnailPath.map { [$0] } ?? [])
     }
     cleaner?.deleteManagedFiles(at: paths)
@@ -240,9 +257,18 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
 
   func ingestDrop(text: String?, fileURLs: [URL], images: [Data], fromDesktopPet: Bool) -> Bool {
     guard isActive, !DeliveryEngine.shared.isInternalDragActive else { return false }
-    return ingest(text: text, fileURLs: fileURLs, images: images,
-                  source: fromDesktopPet ? "桌面投喂" : "充能工作台",
-                  dialogueKey: fromDesktopPet ? "buffer.ingest.desktop" : nil)
+    if runtimeContext?.floatingStage.isActive == true {
+      return enqueueDrop(text: text, fileURLs: fileURLs, images: images, fromDesktopPet: fromDesktopPet)
+    }
+    let attachments = ingestPendingFiles(fileURLs) + images.compactMap { ingestPendingImageData($0) }
+    guard attachments.count == fileURLs.count + images.count else {
+      discardPendingAttachments(attachments)
+      return false
+    }
+    let saved = finishIngest(text: text, attachments: attachments, desktop: fromDesktopPet, origin: nil,
+                             source: fromDesktopPet ? "桌面投喂" : "充能工作台", dialogueKey: nil)
+    if !saved { discardPendingAttachments(attachments) }
+    return saved
   }
 
   public func handleExternalDrop(
@@ -250,14 +276,46 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
     onParasiteStage: Bool, context: CapabilityRuntimeContext
   ) -> Bool {
     guard !onParasiteStage else { return false }
+    if context.floatingStage.isActive {
+      return enqueueDrop(text: text, fileURLs: fileURLs, images: imageData.map { [$0] } ?? [],
+                         fromDesktopPet: true, origin: screenPoint)
+    }
     return ingestExternalDrop(text: text, fileURLs: fileURLs, imageData: imageData, fromDesktopPet: true)
+  }
+
+  @ObservationIgnored private var presentedWorkbenchFrame: NSRect?
+  public func windowPresentationChanged(visible: Bool, frame: NSRect?) {
+    presentedWorkbenchFrame = visible ? frame : nil
+  }
+
+  // The workbench and its host window have separate lifetimes. Switching Spaces must not replay the hop.
+  public func workbenchPresentationChanged(visible: Bool, frame: NSRect?) {
+    presentedWorkbenchFrame = visible ? frame : nil
+    if visible { notifyWorkbenchPresented(windowFrame: frame) }
   }
 
   public var isBufferPanelOpenNow: Bool {
     if let provider = isBufferPanelOpenProvider {
       return provider()
     }
-    return runtimeContext?.hostWindowProvider?()?.isVisible == true
+    if let context = runtimeContext, let workbench = context.workbenchFrame {
+      return workbench(windowRoute) != nil || context.quickSurfaceDestination?(descriptor.id) != nil
+    }
+    if let window = runtimeContext?.hostWindowProvider?() { return window.isVisible }
+    return presentedWorkbenchFrame != nil
+  }
+
+  private func openPanelDestination() -> NSPoint? {
+    if let bufferOpenPanelDestinationProvider { return bufferOpenPanelDestinationProvider() }
+    if let point = runtimeContext?.quickSurfaceDestination?(descriptor.id) { return point }
+    let frame: NSRect?
+    if let workbench = runtimeContext?.workbenchFrame {
+      frame = workbench(windowRoute)
+    } else {
+      frame = presentedWorkbenchFrame
+    }
+    guard let frame else { return nil }
+    return NSPoint(x: frame.midX, y: frame.maxY - 120)
   }
 
   public func freshBellyItems(nowMs: Int64 = CoreClock.nowMs()) -> [BufferItem] {
@@ -269,7 +327,7 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
     guard let stage = runtimeContext?.floatingStage, stage.isActive else { return }
     if !approaching {
       isApproachingInCurrentDrag = false
-      stage.setBufferDropApproach(active: false, tsundere: false, directionX: 0)
+      stage.setApproachStance(nil)
       return
     }
     if !isApproachingInCurrentDrag {
@@ -299,8 +357,9 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
                in: runtimeContext!.kernel.packRegistry,
                formId: runtimeContext!.kernel.stateStore.profile.activeFormId
              ),
-             approachPersonaCounter % 4 == 0 {
-            autonomy.triggerManualState(NaiwaExpansionPoseCatalog.armsCrossed, source: "充能傲娇等待", suppressThought: true)
+             approachPersonaCounter % 4 == 0, let activationID {
+            autonomy.admitPluginPlayback(NaiwaExpansionPoseCatalog.armsCrossed, action: .pluginApproach,
+                                         source: "充能傲娇等待", owner: activationID)
           }
         } else {
           stage.setPrimaryLivingEmotion("curious")
@@ -308,48 +367,118 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
         }
       }
     }
-    stage.setBufferDropApproach(active: true, tsundere: activeApproachTsundere, directionX: directionX)
+    stage.setApproachStance(BufferChargeEffects.stance(tsundere: activeApproachTsundere, directionX: directionX))
   }
 
   public func handleDesktopDropHoverChanged(hovering: Bool, isInternalCard: Bool) {
     guard isActive else { return }
     if !hovering {
       isApproachingInCurrentDrag = false
-      runtimeContext?.floatingStage.setBufferDropApproach(active: false, tsundere: false, directionX: 0)
+      runtimeContext?.floatingStage.setApproachStance(nil)
       return
     }
     if !isApproachingInCurrentDrag {
       handleDesktopDropApproachChanged(approaching: true, isInternalCard: isInternalCard, directionX: 0.0)
     } else {
-      runtimeContext?.floatingStage.setBufferDropApproach(active: true, tsundere: activeApproachTsundere, directionX: 0.0)
+      runtimeContext?.floatingStage.setApproachStance(BufferChargeEffects.stance(tsundere: activeApproachTsundere, directionX: 0))
     }
   }
 
   static func pasteboardFilesAndImage(_ pasteboard: NSPasteboard) -> ([URL], Data?) {
-    let files = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
-    return (files, files.isEmpty ? pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) : nil)
+    PetDropPayload.filesAndImage(pasteboard)
   }
 
   @discardableResult
   public func ingestFromPasteboard() -> Bool {
+    ingestFromPasteboard(onResult: nil)
+  }
+
+  enum ImportResult: Equatable {
+    case committed, invalidAttachment, saveFailed
+  }
+
+  func ingestFromPasteboard(onResult: (@MainActor (ImportResult) -> Void)?) -> Bool {
     guard isActive else { return false }
     let pasteboard = NSPasteboard.general
     let (files, image) = Self.pasteboardFilesAndImage(pasteboard)
-    return ingest(text: pasteboard.string(forType: .string), fileURLs: files,
-                  images: image.map { [$0] } ?? [], source: "剪贴板收入", dialogueKey: "buffer.ingest.clipboard")
+    return enqueueDrop(text: pasteboard.string(forType: .string), fileURLs: files,
+                       images: image.map { [$0] } ?? [], fromDesktopPet: false,
+                       source: "剪贴板收入", dialogueKey: "buffer.ingest.clipboard", onResult: onResult)
   }
 
-  private func ingest(text: String?, fileURLs: [URL], images: [Data], source: String, dialogueKey: String?) -> Bool {
-    let attachments = ingestPendingFiles(fileURLs) + images.compactMap { ingestPendingImageData($0) }
-    guard let created = createCard(text: text ?? "", pendingAttachments: attachments) else {
-      discardPendingAttachments(attachments)
-      return false
+  /// Keep the drop's security scope until the whole batch commits or rolls back.
+  @discardableResult
+  func stageAttachments(
+    files: [URL], images: [Data], onFinish: @escaping @MainActor () -> Void = {},
+    onFailure: (@MainActor () -> Void)? = nil,
+    consume: @escaping @MainActor ([BufferAttachment]) -> Bool
+  ) -> Bool {
+    guard let vault, let activationID, !files.isEmpty || !images.isEmpty else { return false }
+    let scoped = files.filter { $0.startAccessingSecurityScopedResource() }
+    Task { [weak self] in
+      defer {
+        scoped.forEach { $0.stopAccessingSecurityScopedResource() }
+        onFinish()
+      }
+      do {
+        let batch = try await vault.stageImport(fileURLs: files, images: images)
+        await batch.commit { [weak self] attachments in
+          guard let self, activationID == self.activationID else { return false }
+          for attachment in attachments {
+            self.pendingByID[attachment.id] = PendingAttachment(attachment: attachment, activationID: activationID)
+          }
+          if consume(attachments) { return true }
+          for attachment in attachments { self.pendingByID[attachment.id] = nil }
+          return false
+        }
+      } catch {
+        guard self?.activationID == activationID else { return }
+        if let onFailure { onFailure() }
+        else { self?.runtimeContext?.floatingStage.showPrimaryBubble("附件没有收好，请再试一次。", duration: 2) }
+      }
     }
+    return true
+  }
+
+  @discardableResult
+  func enqueueDrop(
+    text: String?, fileURLs: [URL], images: [Data], fromDesktopPet: Bool, origin: CGPoint? = nil,
+    source: String? = nil, dialogueKey: String? = nil,
+    onResult: (@MainActor (ImportResult) -> Void)? = nil
+  ) -> Bool {
+    guard isActive, !DeliveryEngine.shared.isInternalDragActive,
+          !fileURLs.isEmpty || !images.isEmpty || text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    else { return false }
+    let consume: @MainActor ([BufferAttachment]) -> Bool = { [weak self] attachments in
+      guard let self else { return false }
+      let saved = self.finishIngest(text: text, attachments: attachments, desktop: fromDesktopPet, origin: origin,
+                                    source: source ?? (fromDesktopPet ? "桌面投喂" : "充能工作台"),
+                                    dialogueKey: dialogueKey)
+      if let onResult { onResult(saved ? .committed : .saveFailed) }
+      else if !saved { self.runtimeContext?.floatingStage.showPrimaryBubble("保存失败，请再试一次。", duration: 2) }
+      return saved
+    }
+    if fileURLs.isEmpty && images.isEmpty { return consume([]) || onResult != nil }
+    if let onResult {
+      return stageAttachments(files: fileURLs, images: images, onFailure: { onResult(.invalidAttachment) }, consume: consume)
+    }
+    return stageAttachments(files: fileURLs, images: images, consume: consume)
+  }
+
+  private func finishIngest(
+    text: String?, attachments: [BufferAttachment], desktop: Bool,
+    origin: CGPoint?, source: String, dialogueKey: String?
+  ) -> Bool {
+    guard let created = createCard(text: text ?? "", pendingAttachments: attachments) else { return false }
     markNewlyCreatedHighlight(created.id)
-    if let stage = runtimeContext?.floatingStage, stage.isActive { stage.triggerBufferIngestAura() }
-    playFeedback(.ingest, source: source, strength: 0.36)
-    playAudio("swallow")
-    if let dialogueKey { speak(dialogueKey) }
+    if desktop {
+      presentSwallow(created, from: origin, action: .desktopDrop, source: source)
+    } else {
+      if let stage = runtimeContext?.floatingStage, stage.isActive { stage.emitParticles(.travelingGlow) }
+      playFeedback(.ingest, source: source, strength: 0.36)
+      playAudio("swallow")
+      if let dialogueKey { speak(dialogueKey) }
+    }
     return true
   }
 
@@ -374,53 +503,111 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   /// straight into Naiwa's mouth and following up with the 2-beat post-swallow digestion & fullness feedback.
   public func swallowCard(itemId: String, source: String, launchFromScreenPoint: NSPoint?) {
     guard let store, let item = store.canvasItems.first(where: { $0.id == itemId }) else { return }
-    store.swallowItems(ids: [itemId])
-    ClayBufferFXController.shared.dismissQuickSpitCard()
-    runtimeContext?.floatingStage.setBufferDropHoverAura(false)
+    guard case .committed(let ids) = store.swallowItemsCommit(ids: [itemId]), ids.contains(itemId) else { return }
+    presentSwallow(item, from: launchFromScreenPoint, action: .userSwallow, source: source)
+  }
 
-    let completeImpact: @MainActor (Bool) -> Void = { [weak self] vortexOpenedAtLaunch in
-      guard let self, self.isActive else { return }
-      self.bellyBounceRevision += 1
-      if !vortexOpenedAtLaunch {
-        _ = self.runtimeContext?.floatingStage.triggerBufferBlackHoleVortex(mode: .swallow)
+  func allowsNativeDragEvent(_ event: NSEvent, in window: NSWindow?) -> Bool {
+    switch event.type {
+    case .leftMouseDown:
+      activePreDragSource = nil
+      guard let content = window?.contentView,
+            let source = content.hitTest(event.locationInWindow) as? NativeBufferDragHandleNSView else { return true }
+      guard let context = source.handle?.deliveryContext, context.store === store else {
+        return source.evaluatePreDragGate(for: event, in: window)
       }
-      self.runtimeContext?.floatingStage.triggerBufferIngestAura()
-      self.playFeedback(.swallow, source: source, strength: 0.34)
-      self.playAudio("swallow")
-      self.speak("buffer.swallow", duration: 2.2)
-      self.schedulePostSwallowFeedback(bellyCount: self.bellyItems.count)
-    }
-
-    if let startPoint = launchFromScreenPoint,
-       let context = runtimeContext,
-       context.floatingStage.isActive,
-       let targetMouth = context.floatingStage.primaryMouthScreenPoint,
-       hypot(startPoint.x - targetMouth.x, startPoint.y - targetMouth.y) > 42 {
-      let vortexOpenedAtLaunch = !ClayBufferFXController.shared.skipsAnimationsForTesting
-        && context.floatingStage.triggerBufferBlackHoleVortex(mode: .swallow)
-      ClayBufferFXController.shared.flyCard(
-        item: item,
-        direction: .toPet,
-        from: startPoint,
-        to: targetMouth,
-        theme: context.themeController.activeTheme,
-        onArrived: { completeImpact(vortexOpenedAtLaunch) }
-      )
-    } else {
-      completeImpact(false)
+      activePreDragSource = source
+      return source.evaluatePreDragGate(for: event, in: window)
+    case .leftMouseDragged:
+      guard let source = activePreDragSource else { return true }
+      return source.evaluatePreDragGate(for: event, in: window)
+    case .leftMouseUp:
+      let source = activePreDragSource
+      activePreDragSource = nil
+      return source?.evaluatePreDragGate(for: event, in: window) ?? true
+    default:
+      return true
     }
   }
 
+  @discardableResult
+  func prepareNativeDelivery(of item: BufferItem, source: NSPoint? = nil) -> Bool {
+    preparedFiles[item.id] = nil
+    guard let store else { return false }
+    if store.pendingLocalRecoveryIds.contains(item.id) {
+      retryPendingLocalRecovery(itemId: item.id)
+      return false
+    }
+    guard store.canStartDelivery(of: item) else { return false }
+    let urls = DeliveryEngine.shared.validFileURLs(for: item)
+    guard urls.count == item.attachments.count, urls.allSatisfy(AttachmentVault.isRegularFile(at:)) else {
+      runtimeContext?.floatingStage.showPrimaryBubble("附件缺失，未投递。请检查卡片。", duration: 3)
+      return false
+    }
+    let live = Set(store.canvasItems.map(\.id))
+    preparedFiles = preparedFiles.filter { live.contains($0.key) }
+    preparedFiles[item.id] = (item.updatedAtMs, item.attachments.map(\.id), source)
+    return true
+  }
+
+  @discardableResult
+  func retryPendingLocalRecovery(itemId: String) -> Bool {
+    guard let store, let item = store.canvasItems.first(where: { $0.id == itemId }),
+          let receipt = store.retryPendingLocalRecovery(itemId: itemId) else { return false }
+    guard receipt.localCommitOutcome == .committed else {
+      runtimeContext?.floatingStage.showPrimaryBubble("本地记录仍未保存，未重复投递。", duration: 3)
+      return false
+    }
+    presentCommittedDelivery(receipt, item: item, source: nil, needsAccessibilityForText: false)
+    return true
+  }
+
+  func deliveryContext(source: CGPoint? = nil) -> NativeBufferDeliveryContext? {
+    guard let store, let activationID else { return nil }
+    return NativeBufferDeliveryContext(store: store, activationID: activationID,
+      currentActivationID: { [weak self] in self?.activationID },
+      prepareForDrag: { [weak self] item, origin in
+        self?.prepareNativeDelivery(of: item, source: origin ?? source) ?? false
+      },
+      onOutcome: { [weak self] attempt, outcome, point, target in
+        guard let self, let item = self.store?.canvasItems.first(where: { $0.id == attempt.itemId }),
+              self.store?.isCurrentDeliveryAttempt(attempt, activationID: self.activationID) == true else { return }
+        let selected = self.preparedFiles[item.id]
+        let fromDrag = selected?.revision == attempt.itemRevision
+        if outcome != .pending { self.preparedFiles[item.id] = nil }
+        let file: BufferFileDeliveryOutcome = item.attachments.isEmpty ? .notApplicable : .delivered
+        self.markCardDeliveredExternally(
+          itemId: attempt.itemId, needsAccessibilityForText: outcome == .copiedToClipboardFallback,
+          dropScreenPoint: point, targetAppName: target, sourceCardScreenPoint: source ?? selected?.source,
+          trailingTextOutcome: outcome, attempt: attempt, fileDeliveryOutcome: file,
+          deliveredAttachmentIDs: fromDrag ? selected?.ids : nil)
+      })
+  }
   public func markCardDeliveredExternally(
     itemId: String,
     needsAccessibilityForText: Bool = false,
     dropScreenPoint: NSPoint? = nil,
     targetAppName: String? = nil,
-    sourceCardScreenPoint: NSPoint? = nil
+    sourceCardScreenPoint: NSPoint? = nil,
+    trailingTextOutcome: BufferTrailingTextOutcome? = nil,
+    attempt: BufferDeliveryAttempt? = nil,
+    fileDeliveryOutcome: BufferFileDeliveryOutcome = .delivered,
+    deliveredAttachmentIDs: [String]? = nil
   ) {
     guard let store, let snapshotItem = store.canvasItems.first(where: { $0.id == itemId }) else { return }
-    let willAutoSwallow = store.preferences.autoSwallowAfterDelivery
-    store.markItemDelivered(itemId: itemId)
+    let receipt = store.markItemDeliveredResult(
+      itemId: itemId, fileDeliveryOutcome: fileDeliveryOutcome, deliveredAttachmentIDs: deliveredAttachmentIDs,
+      trailingTextOutcome: trailingTextOutcome ?? (needsAccessibilityForText && autoSwallowAfterDelivery ? .copiedToClipboardFallback : .notApplicable),
+      attempt: attempt, currentActivationID: activationID)
+    guard receipt.localCommitOutcome != .staleAttempt else { return }
+    if needsAccessibilityForText || receipt.trailingTextOutcome == .copiedToClipboardFallback {
+      showAccessibilityTipForMixedDrop = true
+      speak("buffer.deliver.mixed_clipboard_hint", duration: 3.4)
+    }
+    if receipt.pendingLocalRecovery {
+      runtimeContext?.floatingStage.showPrimaryBubble("已投递，记录未保存。再次拖动只会重试保存。", duration: 3.5)
+    }
+    guard receipt.localCommitOutcome == .committed else { return }
 
     // 1. Click-through drop-landing confirmation FX right at the external input box drop cursor!
     if let dropScreenPoint, let theme = runtimeContext?.themeController.activeTheme {
@@ -432,56 +619,22 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
       )
     }
 
-    // 2. Workbench card stamp highlight & desktop Naiwa celebration
-    markDeliveredHighlight(itemId)
-    runtimeContext?.floatingStage.triggerCelebrationSparks()
-    playFeedback(.deliver, source: "充能投递", strength: 0.30)
-    playAudio("deliver")
-    if needsAccessibilityForText {
-      showAccessibilityTipForMixedDrop = true
-      speak("buffer.deliver.mixed_clipboard_hint", duration: 3.4)
-    } else {
-      speak("buffer.deliver", duration: 2.5)
-    }
+    presentCommittedDelivery(receipt, item: snapshotItem, source: sourceCardScreenPoint ?? dropScreenPoint,
+                             needsAccessibilityForText: needsAccessibilityForText)
+  }
 
-    // 3. Auto-swallow visual follow-up: brief beat to read the stamp, then fly card into Naiwa's belly + digestion FX!
-    if willAutoSwallow {
-      let currentBellyCount = bellyItems.count
-      if ClayBufferFXController.shared.skipsAnimationsForTesting {
-        bellyBounceRevision += 1
-        schedulePostSwallowFeedback(bellyCount: currentBellyCount)
-      } else {
-        autoSwallowFlightTask?.cancel()
-        autoSwallowFlightTask = Task { @MainActor [weak self] in
-          do { try await Task.sleep(for: .milliseconds(280)) } catch { return }
-          guard let self, self.isActive, let context = self.runtimeContext else { return }
-          let launchPt = sourceCardScreenPoint ?? dropScreenPoint
-          let triggerDigest: @MainActor () -> Void = { [weak self] in
-            guard let self, self.isActive else { return }
-            self.bellyBounceRevision += 1
-            _ = self.runtimeContext?.floatingStage.triggerBufferBlackHoleVortex(mode: .swallow)
-            self.runtimeContext?.floatingStage.triggerBufferIngestAura()
-            self.playFeedback(.swallow, source: "发完自动吞", strength: 0.28)
-            self.playAudio("swallow")
-            self.schedulePostSwallowFeedback(bellyCount: self.bellyItems.count)
-          }
-          if let start = launchPt,
-             context.floatingStage.isActive,
-             let targetMouth = context.floatingStage.primaryMouthScreenPoint {
-            ClayBufferFXController.shared.flyCard(
-              item: snapshotItem,
-              direction: .toPet,
-              from: start,
-              to: targetMouth,
-              theme: context.themeController.activeTheme,
-              maxDuration: 0.34,
-              onArrived: triggerDigest
-            )
-          } else {
-            triggerDigest()
-          }
-        }
-      }
+  private func presentCommittedDelivery(
+    _ receipt: BufferDeliveryCommitResult, item: BufferItem, source: NSPoint?, needsAccessibilityForText: Bool
+  ) {
+    ClayBufferFXController.shared.dismissQuickSpitCard(delivered: item.id)
+    markDeliveredHighlight(item.id)
+    if receipt.autoSwallowed {
+      presentSwallow(item, from: source, action: .autoSwallow, source: "发完自动吞")
+    } else {
+      runtimeContext?.floatingStage.triggerCelebrationSparks()
+      playFeedback(.deliver, source: "充能投递", strength: 0.30)
+      playAudio("deliver")
+      if !needsAccessibilityForText { speak("buffer.deliver", duration: 2.5) }
     }
   }
 
@@ -497,7 +650,7 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   }
 
   public func restoreCardFromBelly(itemId: String, targetScreenPoint: NSPoint? = nil) {
-    guard let restored = store?.restoreItemFromBelly(itemId: itemId) else { return }
+    guard case .restored(let restored) = store?.restoreItemFromBellyResult(itemId: itemId) else { return }
     didRestore(item: restored, announce: false, fromShake: false, targetScreenPoint: targetScreenPoint)
   }
 
@@ -518,6 +671,7 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
 
   /// Resets the continuous multi-spit counter whenever Naiwa is released after a midair lift/shake.
   public func handleDesktopLiftShakeSessionEnded() {
+    runtimeContext?.autonomyController?.endLiftFeedback()
     continuousShakeSpitCount = 0
   }
 
@@ -526,7 +680,8 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   @discardableResult
   public func handleDesktopLiftShakeProgress(step: Int, nowMs: Int64 = CoreClock.nowMs()) -> Bool {
     guard isActive, isBufferPanelOpenNow, !freshBellyItems(nowMs: nowMs).isEmpty else { return false }
-    runtimeContext?.floatingStage.triggerBufferShakeBuildUp(step: step)
+    if let activationID { runtimeContext?.autonomyController?.beginLiftFeedback(owner: activationID) }
+    runtimeContext?.floatingStage.emitParticles(.oscillatingMotes(step: step))
     if step >= 2 {
       if (nowMs - lastShakeWarningMs) >= 2_200 {
         lastShakeWarningMs = nowMs
@@ -548,10 +703,12 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
       return false
     }
 
-    if let spat = store?.spitOutLatestFreshBellyItem(withinMs: Self.shakeSpitFreshnessWindowMs, nowMs: nowMs) {
+    guard let store else { return false }
+    switch store.spitOutLatestFreshBellyItemResult(withinMs: Self.shakeSpitFreshnessWindowMs, nowMs: nowMs) {
+    case .restored(let spat):
       continuousShakeSpitCount += 1
       runtimeContext?.autonomyController?.markPendingLiftShakeDizzyFromPlugin()
-      let destination = bufferOpenPanelDestinationProvider?()
+      let destination = openPanelDestination()
       let dialogueKey: String
       switch continuousShakeSpitCount {
       case 1: dialogueKey = "buffer.shake.spit_1"
@@ -563,16 +720,17 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
         announce: true,
         fromShake: true,
         targetScreenPoint: destination,
-        customSpitDialogueKey: dialogueKey,
-        bypassClipDelayForContinuousShake: true
+        customSpitDialogueKey: dialogueKey
       )
       return true
+    case .persistenceFailed, .notFound: return false
+    case .noFreshItem: break
     }
 
     // Kept shaking after spitting all fresh cards out -> puff cute empty white air rings!
     if continuousShakeSpitCount > 0 {
       runtimeContext?.autonomyController?.markPendingLiftShakeDizzyFromPlugin()
-      runtimeContext?.floatingStage.triggerBufferEmptyAirPuff()
+      runtimeContext?.floatingStage.emitParticles(.airRings)
       lastShakeEmptyAirPuffCountForTesting += 1
       if (nowMs - lastShakeEmptyAirMs) >= 1_800 {
         lastShakeEmptyAirMs = nowMs
@@ -594,6 +752,12 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
 
   /// Post-swallow 6-second belly-poke easter egg: poking Naiwa right after swallowing elicits a cozy belly wobble.
   @discardableResult
+  func interceptPoke() -> Bool {
+    guard handleRecentSwallowBellyPoke() else { return false }
+    runtimeContext?.autonomyController?.recordPluginInteraction("刚吞完卡被戳肚皮")
+    return true
+  }
+
   public func handleRecentSwallowBellyPoke() -> Bool {
     guard isActive, !bellyItems.isEmpty, let context = runtimeContext else { return false }
     let nowMs = CoreClock.nowMs()
@@ -603,78 +767,111 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
           PetChoiceBubbleController.shared.activeCardKind == .none else { return false }
     recentSwallowPokeUntilMs = 0
     context.floatingStage.triggerPrimaryJellyImpulse(strength: 0.32)
-    context.floatingStage.triggerBufferPostSwallowFX(tier: bellyFullnessTier)
+    if let particles = bellyFullnessTier.particles { context.floatingStage.emitParticles(particles) }
     speak("buffer.poke.after_swallow", duration: 2.4)
     return true
   }
 
   /// Gently invites desktop Naiwa to hop beside the Buffer workbench window when opened.
   public func notifyWorkbenchPresented(windowFrame: NSRect?) {
-    guard isActive, snapshotMode == nil, let windowFrame,
-          !ClayBufferFXController.shared.skipsAnimationsForTesting else { return }
+    guard isActive, snapshotMode == nil, let windowFrame else { return }
     runtimeContext?.autonomyController?.hopNearScreenRect(windowFrame, source: "充能工作台")
   }
 
-  private func schedulePostSwallowFeedback(bellyCount: Int) {
-    let tier = BufferBellyFullnessTier(bellyCount: bellyCount)
-    guard tier != .empty else { return }
-    lastPostSwallowTierForTesting = tier
-    recentSwallowPokeUntilMs = CoreClock.nowMs() + 6_500
-    runtimeContext?.autonomyController?.noteBufferSwallowNourishment(bellyCount: bellyCount)
-
-    postSwallowTask?.cancel()
-    if ClayBufferFXController.shared.skipsAnimationsForTesting {
-      runtimeContext?.floatingStage.triggerBufferPostSwallowFX(tier: tier)
-      return
+  /// Physical inventory belongs to the successful save. All subsequent cues belong
+  /// to a cancellable body performance, even when the resolved pose is built in.
+  private func presentSwallow(
+    _ item: BufferItem, from origin: CGPoint?, action: PlaybackActionSource, source: String
+  ) {
+    var tier: BufferBellyFullnessTier?
+    if action != .desktopDrop {
+      tier = bellyFullnessTier
+      bellyBounceRevision += 1
+      lastPostSwallowTierForTesting = tier
+      recentSwallowPokeUntilMs = CoreClock.nowMs() + 6_500
+      runtimeContext?.autonomyController?.noteBufferSwallowNourishment(bellyCount: bellyItems.count)
     }
-    postSwallowTask = Task { @MainActor [weak self] in
-      // Align cozy belly sparkle with Naiwa's `憋笑` + two tactile belly pats (~1.95s into 60fps `buffer_swallow.webp`).
-      do { try await Task.sleep(for: .milliseconds(1_950)) } catch { return }
-      guard let self, self.isActive else { return }
-      if let stage = self.runtimeContext?.floatingStage, stage.isActive {
-        stage.triggerBufferPostSwallowFX(tier: tier)
-        stage.triggerPrimaryJellyImpulse(strength: tier == .stuffed ? 0.24 : 0.16)
+    guard let context = runtimeContext, let owner = activationID, context.floatingStage.isActive,
+          context.floatingStage.primaryMountGeneration != nil,
+          let autonomy = context.autonomyController else { return }
+    ClayBufferFXController.shared.dismissQuickSpitCard()
+    context.floatingStage.setDropHoverAura(false)
+    guard let subscription = observeBody(context, owner: owner) else { return }
+    let old = swallow
+    let request = UUID()
+    swallow = Swallow(request: request, item: item, origin: origin ?? NSEvent.mouseLocation, tier: tier)
+    let admission = autonomy.admitPluginPlayback(Feedback.swallow.intent, action: action, source: source,
+                                                owner: owner, requestID: request, performanceID: subscription.performanceID)
+    switch admission {
+    case .accepted(let id) where id.resolvedIntent == Feedback.swallow.intent:
+      playbackSubscription = subscription
+    case .coalesced(let current):
+      subscription.cancel()
+      swallow = old?.request == current.requestID ? old : nil
+      if let tier { swallow?.tier = tier }
+    default:
+      subscription.cancel()
+      swallow = old?.request == context.floatingStage.primaryPlaybackIdentity?.requestID ? old : nil
+    }
+  }
+
+  /// Reserve the ticket before admission. A hot first frame can commit on the same call stack.
+  private func observeBody(_ context: CapabilityRuntimeContext, owner: UUID) -> PlaybackSubscriptionToken? {
+    context.subscribeToPlayback(moduleId: descriptor.id, activationID: owner, performanceID: UUID()) {
+      [weak self] event in self?.receive(event)
+    }
+  }
+
+  private func receive(_ event: PlaybackEvent) {
+    guard event.identity.ownerActivationID == activationID, let context = runtimeContext else { return }
+    switch event {
+    case .cancelled(let identity):
+      ClayBufferFXController.shared.cancelSwallow(identity.performanceID)
+      if swallow?.request == identity.requestID { swallow = nil }
+      if pendingSpit?.request == identity.requestID { pendingSpit = nil }
+    case .presentation(let frame, let state):
+      guard let mouth = context.floatingStage.presentingMouthPoint,
+            let swallow, frame.identity.requestID == swallow.request else { return }
+      ClayBufferFXController.shared.presentSwallow(
+        frame, phase: state.card, item: swallow.item, from: swallow.origin,
+        mouth: mouth, theme: context.themeController.activeTheme)
+    case .cues(let frame, let cues):
+      guard context.floatingStage.isActive, frame.identity.segmentKind == .body else { return }
+      if frame.identity.resolvedIntent == Feedback.spit.intent,
+         self.pendingSpit?.request == frame.identity.requestID, cues.contains(.spitRelease) {
+        let release = self.pendingSpit?.fire
+        self.pendingSpit = nil
+        release?()
+        return
       }
-      do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
-      guard self.isActive else { return }
-      let key: String
-      switch tier {
-      case .empty, .cozy: key = "buffer.aftertaste.cozy"
-      case .snug: key = "buffer.aftertaste.snug"
-      case .stuffed: key = "buffer.aftertaste.stuffed"
+      guard let swallow = self.swallow, frame.identity.requestID == swallow.request,
+            frame.identity.resolvedIntent == Feedback.swallow.intent else { return }
+      if frame.frameIndex == 0 {
+        self.patFrames.removeAll(keepingCapacity: true)
+        self.playAudio("swallow")
+        self.speak(swallow.tier == nil ? "buffer.ingest.desktop" : "buffer.swallow", duration: 2.2)
       }
-      self.speak(key, duration: 2.8)
-    }
-  }
-
-  private func handlePluginOneShotFrameAdvanced(intentId: String, frameIndex: Int) {
-    guard intentId == Feedback.spit.intent, var pending = pendingSpit else { return }
-    if !pending.vortexTriggered && frameIndex >= Self.spitVortexLaunchFrame {
-      pending.vortexTriggered = true
-      pendingSpit = pending
-      _ = runtimeContext?.floatingStage.triggerBufferBlackHoleVortex(mode: .spit)
-    }
-    if !pending.burstTriggered && frameIndex >= Self.spitSingularityBurstFrame {
-      completePendingSpitBurst(expectedToken: pending.token)
-    }
-  }
-
-  private func handlePluginOneShotEnded(intentId: String) {
-    guard intentId == Feedback.spit.intent, let pending = pendingSpit else { return }
-    completePendingSpitBurst(expectedToken: pending.token)
-  }
-
-  private func completePendingSpitBurst(expectedToken: UUID?) {
-    guard let pending = pendingSpit else { return }
-    if let expectedToken, pending.token != expectedToken { return }
-    pendingSpitFallbackTask?.cancel()
-    pendingSpitFallbackTask = nil
-    pendingSpit = nil
-    if !pending.vortexTriggered {
-      _ = runtimeContext?.floatingStage.triggerBufferBlackHoleVortex(mode: .spit)
-    }
-    if !pending.burstTriggered {
-      pending.fireBurst()
+      for cue in cues {
+        switch cue {
+        case .visibleContact:
+          context.floatingStage.emitParticles(.travelingGlow)
+        case .bellyPat(let frame):
+          guard let tier = swallow.tier else { continue }
+          self.patFrames.append(frame)
+          if let particles = tier.particles { context.floatingStage.emitParticles(particles) }
+          context.floatingStage.triggerPrimaryJellyImpulse(strength: tier == .stuffed ? 0.24 : 0.16)
+          if frame == 206 {
+            let key: String
+            switch tier {
+            case .empty, .cozy: key = "buffer.aftertaste.cozy"
+            case .snug: key = "buffer.aftertaste.snug"
+            case .stuffed: key = "buffer.aftertaste.stuffed"
+            }
+            self.speak(key, duration: 2.8)
+          }
+        default: break
+        }
+      }
     }
   }
 
@@ -683,15 +880,12 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
     announce: Bool,
     fromShake: Bool,
     targetScreenPoint: NSPoint?,
-    customSpitDialogueKey: String? = nil,
-    bypassClipDelayForContinuousShake: Bool = false
+    customSpitDialogueKey: String? = nil
   ) {
-    // Flush any prior spit choreography so rapid back-to-back restores never stall a card launch.
-    completePendingSpitBurst(expectedToken: nil)
 
     let executeSpitBurst: @MainActor () -> Void = { [weak self] in
       guard let self, self.isActive else { return }
-      self.runtimeContext?.floatingStage.triggerBufferSpitRipple()
+      self.runtimeContext?.floatingStage.emitParticles(.outwardRipple)
       self.runtimeContext?.floatingStage.triggerPrimaryJellyImpulse(strength: 0.36)
       self.playAudio("spit")
       if announce { self.speak(customSpitDialogueKey ?? "buffer.spit", duration: 2.4) }
@@ -704,7 +898,7 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
 
         let showQuickSpitIfWorkbenchClosed: @MainActor () -> Void = { [weak self] in
           guard let self, self.isActive, fromShake, !workbenchVisible,
-                let ctx = self.runtimeContext,
+                let ctx = self.runtimeContext, let delivery = self.deliveryContext(),
                 let livePetFrame = ctx.floatingStage.primaryActorScreenFrame ?? petFrame else { return }
           ClayBufferFXController.shared.presentQuickSpitCard(
             item: item,
@@ -717,14 +911,7 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
             onDragSwallowed: { [weak self] id in
               self?.swallowCard(itemId: id, source: "快取浮条回吞")
             },
-            onDragDelivered: { [weak self] id, needsAX, pt, appName in
-              self?.markCardDeliveredExternally(
-                itemId: id,
-                needsAccessibilityForText: needsAX,
-                dropScreenPoint: pt,
-                targetAppName: appName
-              )
-            },
+            deliveryContext: delivery,
             onOpenWorkbench: { [weak ctx] in
               ctx?.onExpandMainWindowToRoute?(PetHubRouteId.bufferCharge)
             }
@@ -735,7 +922,7 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
           let destination: NSPoint
           if let explicit = targetScreenPoint {
             destination = explicit
-          } else if let openDest = self.bufferOpenPanelDestinationProvider?() {
+          } else if let openDest = self.openPanelDestination() {
             destination = openDest
           } else if workbenchVisible, let wf = hostWindow?.frame {
             destination = NSPoint(x: wf.midX, y: wf.maxY - 120)
@@ -751,6 +938,7 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
             to: destination,
             theme: context.themeController.activeTheme,
             maxDuration: 0.34,
+            lift: fromShake ? context.autonomyController?.activeLiftToken : nil,
             onArrived: showQuickSpitIfWorkbenchClosed
           )
         } else {
@@ -759,33 +947,30 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
       }
     }
 
-    if !bypassClipDelayForContinuousShake {
-      playFeedback(.spit, source: fromShake ? "摇一摇吐回" : "肚皮吐回", strength: 0.24)
-    }
-
-    let canSyncToSpitClip = !bypassClipDelayForContinuousShake
-      && !ClayBufferFXController.shared.skipsAnimationsForTesting
-      && runtimeContext?.floatingStage.isActive == true
-      && runtimeContext?.autonomyController?.currentPrimaryIntent == Feedback.spit.intent
-
-    if canSyncToSpitClip {
-      // Sync 3D Blender black-hole implosion (f=72, 1.20s) -> singularity burst + "噗!" card launch (f=114, 1.90s).
-      let token = UUID()
-      pendingSpit = PendingSpitChoreography(
-        token: token,
-        vortexTriggered: false,
-        burstTriggered: false,
-        fireBurst: executeSpitBurst
-      )
-      pendingSpitFallbackTask = Task { @MainActor [weak self] in
-        do { try await Task.sleep(for: .milliseconds(2_350)) } catch { return }
-        self?.completePendingSpitBurst(expectedToken: token)
+    if let context = runtimeContext, let owner = activationID,
+       let autonomy = context.autonomyController, context.floatingStage.isActive,
+       let mount = context.floatingStage.primaryMountGeneration {
+      if fromShake {
+        if let token = autonomy.activeLiftToken,
+           token.authorizesShakeSpit(activeLift: autonomy.activeLiftToken, activeOwner: activationID),
+           token.mountGeneration == mount {
+          context.floatingStage.playTimedOverlay(BufferChargeEffects.lifted, token: token)
+          executeSpitBurst()
+        }
+      } else if let subscription = observeBody(context, owner: owner) {
+        let request = UUID()
+        pendingSpit = (request, executeSpitBurst)
+        if case .accepted(let id) = autonomy.admitPluginPlayback(
+          Feedback.spit.intent, action: .userSpit, source: "肚皮吐回", owner: owner, requestID: request,
+          performanceID: subscription.performanceID
+        ), id.resolvedIntent == Feedback.spit.intent {
+          playbackSubscription = subscription
+          context.floatingStage.triggerPrimaryJellyImpulse(strength: 0.24)
+        } else {
+          subscription.cancel()
+          pendingSpit = nil
+        }
       }
-    } else {
-      if runtimeContext?.floatingStage.isActive == true {
-        _ = runtimeContext?.floatingStage.triggerBufferBlackHoleVortex(mode: .spit)
-      }
-      executeSpitBurst()
     }
 
     highlightTask?.cancel()
@@ -819,27 +1004,12 @@ public final class BufferChargeCapabilityModule: PetCapabilityModule {
   }
 
   private func playFeedback(_ feedback: Feedback, source: String, strength: CGFloat) {
-    guard let context = runtimeContext else { return }
-    let form = context.kernel.stateStore.profile.activeFormId
-    let fallback = (feedback == .spit) ? "idle.front" : "emotion.happy"
-    let intent = context.kernel.packRegistry.preferredIntent(feedback.intent, fallback: fallback, formId: form)
-    let stage = context.floatingStage
-    guard stage.isActive else { return }
-    if let autonomy = context.autonomyController {
-      let allowRoutineInterrupt = (feedback == .swallow || feedback == .deliver || feedback == .spit)
-      if autonomy.canPlayPluginFeedbackAnimation(allowInterruptingRoutine: allowRoutineInterrupt) {
-        stage.triggerPrimaryJellyImpulse(strength: strength)
-      } else if feedback == .ingest {
-        // The one-shot helper applies a smaller jelly impulse when blocked.
-        return
-      }
-      autonomy.playPluginOneShotFeedback(
-        intent,
-        source: source,
-        allowInterruptingRoutine: allowRoutineInterrupt
-      )
-    } else {
-      stage.triggerPrimaryJellyImpulse(strength: strength)
+    guard let context = runtimeContext, let owner = activationID,
+          let autonomy = context.autonomyController else { return }
+    if case .accepted = autonomy.admitPluginPlayback(
+      feedback.intent, action: .pluginIngest, source: source, owner: owner
+    ) {
+      context.floatingStage.triggerPrimaryJellyImpulse(strength: strength)
     }
   }
 

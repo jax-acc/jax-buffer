@@ -22,24 +22,13 @@ public enum ClayPropAssetCache {
   public static func image(relativePath: String) -> NSImage? {
     if let hit = cache[relativePath] { return hit }
     if missingPaths.contains(relativePath) { return nil }
-    var candidateURLs: [URL] = searchRoots.map {
-      $0.appendingPathComponent("images", isDirectory: true).appendingPathComponent(relativePath)
+    var roots = searchRoots
+    if let builtIn = AssetRootLocator.shared?.builtInPack, !roots.contains(builtIn) {
+      roots.append(builtIn)
     }
-    if let bundleRoot = Bundle.module.resourceURL {
-      candidateURLs.append(
-        bundleRoot
-          .appendingPathComponent("BuiltInPacks/default_naiwa/images", isDirectory: true)
-          .appendingPathComponent(relativePath)
-      )
-    }
-    if let mainRoot = Bundle.main.resourceURL {
-      candidateURLs.append(
-        mainRoot
-          .appendingPathComponent("BuiltInPacks/default_naiwa/images", isDirectory: true)
-          .appendingPathComponent(relativePath)
-      )
-    }
-    for url in candidateURLs where FileManager.default.fileExists(atPath: url.path) {
+    for root in roots {
+      guard let url = PackPathSecurity.resolveSafeURL(relativePath: "images/" + relativePath, inside: root),
+            FileManager.default.fileExists(atPath: url.path) else { continue }
       if let img = NSImage(contentsOf: url) {
         cache[relativePath] = img
         return img
@@ -120,7 +109,7 @@ public final class ClaySnackTossController {
         defer: false
       )
       created.isFloatingPanel = true
-      created.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 4)
+      created.level = WindowLayerRole.flightFX.level
       created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
       created.backgroundColor = .clear
       created.isOpaque = false

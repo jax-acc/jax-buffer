@@ -19,8 +19,8 @@ private struct QuickFlyoutEditingChangedKey: EnvironmentKey {
 
 extension EnvironmentValues {
   /// `true` for the currently active Level-2 flyout slot inside the persistent page deck.
-  /// Inactive slots stay mounted off-stage so sibling switches are sub-millisecond with zero
-  /// AppKit `NSView` teardown/recreation, while gating timers, 1Hz ticks, drag handles & scrolling.
+  /// Hidden hosts retain their AppKit hierarchy. Only the active page handles
+  /// timers, drag handles and scrolling.
   public var quickFlyoutIsActive: Bool {
     get { self[QuickFlyoutIsActiveKey.self] }
     set { self[QuickFlyoutIsActiveKey.self] = newValue }
@@ -284,10 +284,15 @@ public enum NaiwaQuickFlyoutGeometry {
   }
 }
 
+private struct FlyoutSlotKey: Hashable {
+  let target: NaiwaQuickFlyoutTarget
+  let activationID: UUID?
+}
+
 /// Zero-flicker hover & pin coordinator governing Level-1 -> Level-2 flyout transitions.
 @MainActor
 @Observable
-public final class NaiwaQuickFlyoutCoordinator {
+public final class NaiwaQuickFlyoutCoordinator: CapabilityActivationObserver {
   public private(set) var activeTarget: NaiwaQuickFlyoutTarget? = nil
   /// Persistent ordered deck of Level-2 targets visited during the current Quick Card session.
   /// Keeping visited slots mounted eliminates AppKit `NSView` / `NSScrollView` / `NSTextField`
@@ -318,7 +323,34 @@ public final class NaiwaQuickFlyoutCoordinator {
   @ObservationIgnored public private(set) var lastCommitWasWarmCacheHit: Bool = false
   @ObservationIgnored private var pendingOpenTask: Task<Void, Never>?
   @ObservationIgnored private var pendingExitTask: Task<Void, Never>?
-  @ObservationIgnored private var cachedPluginViews: [String: AnyView] = [:]
+  @ObservationIgnored var onEvict: ((NaiwaQuickFlyoutTarget) -> Void)?
+  @ObservationIgnored var onPinnedTargetChanged: ((NaiwaQuickFlyoutTarget?) -> Void)?
+  @ObservationIgnored private var mountedSet = Set<NaiwaQuickFlyoutTarget>()
+  @ObservationIgnored private var cachedPluginViews: [FlyoutSlotKey: AnyView] = [:]
+  @ObservationIgnored private weak var registry: CapabilityRegistry?
+
+  func bindRegistry(_ registry: CapabilityRegistry?) {
+    guard self.registry !== registry else { return }
+    self.registry?.removeActivationObserver(self)
+    for case .pluginModule(let id) in mountedTargets { evictMountedTarget(.pluginModule(id)) }
+    self.registry = registry
+    registry?.observeActivations(self)
+  }
+
+  func activationChanged(moduleId: String, activationID: UUID?) {
+    let target = NaiwaQuickFlyoutTarget.pluginModule(moduleId)
+    if activationID == nil || mountedSet.contains(target) || cachedPluginViews.keys.contains(where: { $0.target == target }) {
+      evictMountedTarget(target)
+    }
+    bumpRefreshRevision()
+  }
+
+  fileprivate func slotKey(_ target: NaiwaQuickFlyoutTarget) -> FlyoutSlotKey {
+    if case .pluginModule(let id) = target {
+      return FlyoutSlotKey(target: target, activationID: registry?.context.playbackActivation(for: id))
+    }
+    return FlyoutSlotKey(target: target, activationID: nil)
+  }
 
   public init() {}
 
@@ -333,26 +365,37 @@ public final class NaiwaQuickFlyoutCoordinator {
     onRequestPrimaryRefresh?()
   }
 
+  /// Cached plugin views capture the current action box. Discard them together
+  /// with their hosts on explicit teardown or when changing theme controllers.
+  func resetMountedPages() {
+    onEvict = nil
+    mountedSet.removeAll()
+    mountedTargets.removeAll()
+    cachedPluginViews.removeAll()
+  }
+
   public func evictMountedTarget(_ target: NaiwaQuickFlyoutTarget) {
+    if hoveredTrigger == target {
+      pendingOpenTask?.cancel()
+      pendingOpenTask = nil
+      hoveredTrigger = nil
+    }
+    mountedSet.remove(target)
     mountedTargets.removeAll { $0 == target }
-    if case .pluginModule(let id) = target {
-      cachedPluginViews.removeValue(forKey: id)
-    }
-    if activeTarget == target {
-      activeTarget = nil
-      onTargetChanged?(nil)
-    }
+    cachedPluginViews = cachedPluginViews.filter { $0.key.target != target }
+    onEvict?(target)
+    if activeTarget == target { close() }
   }
 
   public func cachedOrBuildPluginView(
     forModule moduleId: String,
     builder: () -> AnyView?
   ) -> AnyView? {
-    if let hit = cachedPluginViews[moduleId] { return hit }
-    let built = builder()
-    if let built {
-      cachedPluginViews[moduleId] = built
-    }
+    let key = slotKey(.pluginModule(moduleId))
+    guard registry == nil || key.activationID != nil else { return nil }
+    if let hit = cachedPluginViews[key] { return hit }
+    guard let built = builder(), slotKey(key.target) == key else { return nil }
+    cachedPluginViews[key] = built
     return built
   }
 
@@ -534,8 +577,9 @@ public final class NaiwaQuickFlyoutCoordinator {
 
   /// Auto-pins the open secondary panel once the user clicks, focuses an input, toggles, or drags inside it.
   public func markInteracted() {
-    guard activeTarget != nil else { return }
+    guard let activeTarget, !isPinnedByInteraction else { return }
     isPinnedByInteraction = true
+    onPinnedTargetChanged?(activeTarget)
     pendingExitTask?.cancel()
     pendingExitTask = nil
   }
@@ -547,6 +591,7 @@ public final class NaiwaQuickFlyoutCoordinator {
     pendingExitTask = nil
     hoveredTrigger = nil
     isPointerInsideSecondary = false
+    if notify && isPinnedByInteraction { onPinnedTargetChanged?(nil) }
     isPinnedByInteraction = false
     isEditingInlineText = false
     lastOpenedAnchorScreen = nil
@@ -572,14 +617,15 @@ public final class NaiwaQuickFlyoutCoordinator {
     lastHoverEnterTime = nil
     ClayHoverTooltipController.shared.hideAll()
     lastOpenedAnchorScreen = anchorScreen
+    if pinned && (!isPinnedByInteraction || activeTarget != target) { onPinnedTargetChanged?(target) }
     isPinnedByInteraction = pinned
-    let wasWarm = mountedTargets.contains(target)
+    let wasWarm = !mountedSet.insert(target).inserted
     lastCommitWasWarmCacheHit = wasWarm
     if !wasWarm {
       mountedTargets.append(target)
     }
     let changed = (activeTarget != target)
-    activeTarget = target
+    if changed { activeTarget = target }
     if changed || forceNotify {
       onTargetChanged?(target)
     }
@@ -590,7 +636,7 @@ public final class NaiwaQuickFlyoutCoordinator {
           !isPinnedByInteraction,
           !isPointerInsideSecondary,
           hoveredTrigger == nil,
-          !DeliveryEngine.shared.isInternalDragActive else { return }
+          !DesktopInputOwnershipController.shared.isInternalDragSessionActive else { return }
     if isPointerProtectedInCorridor(NSEvent.mouseLocation) {
       pendingExitTask?.cancel()
       pendingExitTask = nil
@@ -608,7 +654,7 @@ public final class NaiwaQuickFlyoutCoordinator {
       guard !self.isPinnedByInteraction,
             !self.isPointerInsideSecondary,
             self.hoveredTrigger == nil,
-            !DeliveryEngine.shared.isInternalDragActive else { return }
+            !DesktopInputOwnershipController.shared.isInternalDragSessionActive else { return }
       if self.isPointerProtectedInCorridor(NSEvent.mouseLocation) {
         return
       }
@@ -718,11 +764,13 @@ final class NaiwaQuickSecondaryActionsBox {
 /// Reuses ONE window instance and ONE persistent page deck across all sibling hover transitions.
 @MainActor
 public final class NaiwaQuickSecondaryPanel: NSPanel {
-  private var hostingView: InstrumentedMenuHostingView<NaiwaQuickSecondaryRootView>?
+  private typealias PageHost = InstrumentedMenuHostingView<QuickFlyoutPage>
+  private var pages: [FlyoutSlotKey: PageHost] = [:]
+  private var activePage: PageHost?
   private var actionsBox: NaiwaQuickSecondaryActionsBox?
-  private var isCurrentlyShown: Bool = false
-  private var lastPositionedPrimaryFrame: NSRect? = nil
-  private var lastPositionedPreferredSide: NaiwaQuickFlyoutSide? = nil
+  private var isCurrentlyShown = false
+  var activePageID: ObjectIdentifier? { activePage.map(ObjectIdentifier.init) }
+  var mountedPageCount: Int { pages.count }
 
   public init() {
     super.init(
@@ -732,13 +780,28 @@ public final class NaiwaQuickSecondaryPanel: NSPanel {
       defer: false
     )
     isFloatingPanel = true
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 4)
+    level = WindowLayerRole.quickPanel.level
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
     backgroundColor = .clear
     isOpaque = false
     hasShadow = false
     hidesOnDeactivate = false
     isMovableByWindowBackground = false
+  }
+
+  public override func sendEvent(_ event: NSEvent) {
+    DesktopPointerRouting.shared.panelEvent(event, in: self)
+    super.sendEvent(event)
+  }
+
+  public override func cancelOperation(_ sender: Any?) {
+    DesktopPointerRouting.shared.release(.cancel, from: self)
+    super.cancelOperation(sender)
+  }
+
+  public override func orderOut(_ sender: Any?) {
+    DesktopPointerRouting.shared.release(.hide, from: self)
+    super.orderOut(sender)
   }
 
   public override var canBecomeKey: Bool { true }
@@ -753,130 +816,132 @@ public final class NaiwaQuickSecondaryPanel: NSPanel {
     isCurrentlyShown
   }
 
+  private func deactivatePage() {
+    guard let page = activePage else { return }
+    if let responder = firstResponder as? NSView, responder.isDescendant(of: page) {
+      makeFirstResponder(nil)
+    }
+    page.rootView.activation.isActive = false
+    page.isHidden = true
+    activePage = nil
+  }
+
+  private func evict(_ target: NaiwaQuickFlyoutTarget) {
+    for key in pages.keys.filter({ $0.target == target }) {
+      guard let page = pages.removeValue(forKey: key) else { continue }
+      if activePage === page { deactivatePage() }
+      page.removeFromSuperview()
+    }
+  }
+
+  /// Each page owns its environment and SwiftUI identity. The static clay
+  /// background is a sibling, so switching never invalidates the other pages.
+  func activate(
+    _ target: NaiwaQuickFlyoutTarget, coordinator: NaiwaQuickFlyoutCoordinator,
+    theme: ThemeController, actions: NaiwaQuickMenuActions
+  ) {
+    let start = CACurrentMediaTime()
+    coordinator.bindRegistry(CapabilityRegistry.registry(for: theme))
+    let key = coordinator.slotKey(target)
+    let warm = pages[key] != nil
+    let box: NaiwaQuickSecondaryActionsBox
+    if let existing = actionsBox {
+      box = existing
+    } else {
+      box = NaiwaQuickSecondaryActionsBox(actions: actions)
+      actionsBox = box
+      let container = NSView(frame: NSRect(origin: .zero, size: NaiwaQuickFlyoutGeometry.fixedPanelSize))
+      container.wantsLayer = true
+      let shell = NSHostingView(rootView: QuickFlyoutShell(theme: theme))
+      shell.safeAreaRegions = []
+      // Both layers have a fixed AppKit frame. Do not ask SwiftUI to compute
+      // ideal, min and max sizes again for every activation.
+      shell.sizingOptions = []
+      shell.frame = container.bounds
+      container.addSubview(shell)
+      contentView = container
+      coordinator.onEvict = { [weak self] in self?.evict($0) }
+    }
+    let page: PageHost
+    if let cached = pages[key] {
+      page = cached
+    } else {
+      page = PageHost(rootView: QuickFlyoutPage(
+        target: target, coordinator: coordinator, theme: theme, actionsBox: box
+      ))
+      page.safeAreaRegions = []
+      page.sizingOptions = []
+      page.wantsLayer = true
+      page.layer?.backgroundColor = NSColor.clear.cgColor
+      page.frame = NSRect(origin: .zero, size: NaiwaQuickFlyoutGeometry.fixedPanelSize)
+      contentView?.addSubview(page)
+      pages[key] = page
+    }
+    if activePage !== page {
+      deactivatePage()
+      coordinator.isEditingInlineText = false
+      activePage = page
+      page.rootView.activation.isActive = true
+      page.isHidden = false
+    }
+    page.armMenuMetric(
+      kind: isCurrentlyShown ? "L2_SWITCH" : "L2_OPEN",
+      target: target.perfLabel, startedAt: start,
+      commitMs: (CACurrentMediaTime() - start) * 1000,
+      waitMs: coordinator.lastCommitWaitMs, warmHit: warm
+    )
+  }
+
+  func updateActions(_ actions: NaiwaQuickMenuActions) { actionsBox?.actions = actions }
+
   public func attachAndShow(
     beside primaryPanel: NSPanel,
     preferredSide: NaiwaQuickFlyoutSide,
     coordinator: NaiwaQuickFlyoutCoordinator,
     theme: ThemeController,
     actions: NaiwaQuickMenuActions,
-    animated: Bool = true
+    animated: Bool = true,
+    resolvedFrame: NSRect? = nil
   ) {
-    let tStart = CACurrentMediaTime()
-    let targetLabel = coordinator.activeTarget?.perfLabel ?? "none"
-    let wasAlreadyShown = isCurrentlyShown
-
-    // Only update NSWindow.appearance when it actually differs (avoids expensive AppKit full-tree relayout).
+    guard let target = coordinator.activeTarget else { return }
+    let targetFrame: NSRect
+    if let resolvedFrame {
+      targetFrame = resolvedFrame
+      coordinator.setResolvedSide(preferredSide)
+    } else {
+      let placement = NaiwaQuickFlyoutGeometry.secondaryPanelFrame(
+        primaryFrame: primaryPanel.frame, preferredSide: preferredSide,
+        visibleFrame: primaryPanel.screen?.visibleFrame ?? BufferWindowController.fallbackVisibleFrame
+      )
+      targetFrame = placement.frame
+      coordinator.setResolvedSide(placement.side)
+    }
     let desiredAppearance = theme.nsAppearance
-    if appearance?.name != desiredAppearance?.name {
-      appearance = desiredAppearance
-    }
-
-    if let box = actionsBox {
-      box.actions = actions
-    }
-
-    // Ultra-fast O(1) path when Level-2 is already visible and Level-1 hasn't moved:
-    // ZERO NSScreen scans, ZERO setFrame, ZERO WindowServer IPC!
-    if isCurrentlyShown,
-       hostingView != nil,
-       lastPositionedPrimaryFrame == primaryPanel.frame,
-       lastPositionedPreferredSide == preferredSide {
-      let commitMs = (CACurrentMediaTime() - tStart) * 1000.0
-      hostingView?.armMenuMetric(
-        kind: "L2_SWITCH",
-        target: targetLabel,
-        startedAt: tStart,
-        commitMs: commitMs,
-        waitMs: coordinator.lastCommitWaitMs,
-        warmHit: coordinator.lastCommitWasWarmCacheHit
-      )
-      return
-    }
-
-    let screen = primaryPanel.screen
-      ?? NSScreen.screens.first(where: { $0.frame.intersects(primaryPanel.frame) })
-      ?? NSScreen.main ?? NSScreen.screens.first
-    let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 875)
-    let placement = NaiwaQuickFlyoutGeometry.secondaryPanelFrame(
-      primaryFrame: primaryPanel.frame,
-      secondarySize: NaiwaQuickFlyoutGeometry.fixedPanelSize,
-      preferredSide: preferredSide,
-      visibleFrame: vf
-    )
-    coordinator.setResolvedSide(placement.side)
-    lastPositionedPrimaryFrame = primaryPanel.frame
-    lastPositionedPreferredSide = preferredSide
-
-    if hostingView == nil {
-      let box = NaiwaQuickSecondaryActionsBox(actions: actions)
-      actionsBox = box
-      let root = NaiwaQuickSecondaryRootView(
-        coordinator: coordinator,
-        theme: theme,
-        actionsBox: box
-      )
-      let host = InstrumentedMenuHostingView(rootView: root)
-      host.safeAreaRegions = []
-      host.wantsLayer = true
-      host.layer?.backgroundColor = NSColor.clear.cgColor
-      contentView = host
-      hostingView = host
-    }
-
-    if isCurrentlyShown {
-      // Already visible, only primary frame/edge moved: update origin cleanly without re-ordering!
-      if abs(frame.minX - placement.frame.minX) > 1 || abs(frame.minY - placement.frame.minY) > 1 {
-        setFrame(placement.frame, display: false)
-      }
-      let commitMs = (CACurrentMediaTime() - tStart) * 1000.0
-      hostingView?.armMenuMetric(
-        kind: "L2_SWITCH",
-        target: targetLabel,
-        startedAt: tStart,
-        commitMs: commitMs,
-        waitMs: coordinator.lastCommitWaitMs,
-        warmHit: coordinator.lastCommitWasWarmCacheHit
-      )
-      return
-    }
-
-    isCurrentlyShown = true
+    if appearance?.name != desiredAppearance?.name { appearance = desiredAppearance }
+    updateActions(actions)
+    activate(target, coordinator: coordinator, theme: theme, actions: actions)
     if parent !== primaryPanel {
       parent?.removeChildWindow(self)
       primaryPanel.addChildWindow(self, ordered: .above)
     }
-
-    setFrame(placement.frame, display: false)
+    if frame != targetFrame { setFrame(targetFrame, display: false) }
+    guard !isCurrentlyShown else { return }
+    isCurrentlyShown = true
+    alphaValue = animated ? 0 : 1
+    orderFrontRegardless()
     if animated {
-      // Pure GPU compositor opacity fade (NO `animator().setFrame(..., display: true)` relayout hitch!).
-      alphaValue = 0.0
-      orderFrontRegardless()
       NSAnimationContext.runAnimationGroup { ctx in
         ctx.duration = 0.09
         ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
         animator().alphaValue = 1.0
       }
-    } else {
-      alphaValue = 1.0
-      orderFrontRegardless()
     }
-
-    let commitMs = (CACurrentMediaTime() - tStart) * 1000.0
-    hostingView?.armMenuMetric(
-      kind: wasAlreadyShown ? "L2_SWITCH" : "L2_OPEN",
-      target: targetLabel,
-      startedAt: tStart,
-      commitMs: commitMs,
-      waitMs: coordinator.lastCommitWaitMs,
-      warmHit: coordinator.lastCommitWasWarmCacheHit
-    )
   }
 
   public func hide(detachFrom primaryPanel: NSPanel?, animated: Bool = false) {
     guard isCurrentlyShown || isVisible else { return }
     isCurrentlyShown = false
-    lastPositionedPrimaryFrame = nil
-    lastPositionedPreferredSide = nil
+    DesktopPointerRouting.shared.release(.hide, from: self)
     if let p = primaryPanel, parent === p {
       p.removeChildWindow(self)
     } else {
@@ -890,28 +955,31 @@ public final class NaiwaQuickSecondaryPanel: NSPanel {
         Task { @MainActor in
           guard let self, !self.isCurrentlyShown else { return }
           self.orderOut(nil)
+          self.deactivatePage()
           self.alphaValue = 1.0
         }
       })
     } else {
       orderOut(nil)
+      deactivatePage()
       alphaValue = 1.0
     }
   }
 
   public func teardown(from primaryPanel: NSPanel?) {
     hide(detachFrom: primaryPanel, animated: false)
-    hostingView = nil
+    pages.removeAll()
+    activePage = nil
     actionsBox = nil
     contentView = nil
   }
 
   public func flushLayoutForTesting() {
-    hostingView?.layoutSubtreeIfNeeded()
+    contentView?.layoutSubtreeIfNeeded()
   }
 
   public func renderBitmapRep() -> NSBitmapImageRep? {
-    guard let host = hostingView else { return nil }
+    guard let host = contentView else { return nil }
     host.layoutSubtreeIfNeeded()
     displayIfNeeded()
     CATransaction.flush()
@@ -937,6 +1005,7 @@ public struct NaiwaQuickSecondaryRootView: View {
     theme: ThemeController,
     actions: NaiwaQuickMenuActions
   ) {
+    coordinator.bindRegistry(CapabilityRegistry.registry(for: theme))
     self.coordinator = coordinator
     self.theme = theme
     self.actionsBox = NaiwaQuickSecondaryActionsBox(actions: actions)
@@ -953,95 +1022,116 @@ public struct NaiwaQuickSecondaryRootView: View {
   }
 
   public var body: some View {
-    ZStack(alignment: .topLeading) {
-      // Blank-space double-click inside Level-2 dismisses the persistent panel cleanly without touching foreground controls.
-      Color.clear
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-          actionsBox.actions.onDismiss()
-        }
+    ZStack {
+      QuickFlyoutShell(theme: theme)
+      if let target = coordinator.activeTarget {
+        QuickFlyoutPage(target: target, coordinator: coordinator, theme: theme, actionsBox: actionsBox)
+      }
+    }
+  }
+}
 
-      if coordinator.mountedTargets.isEmpty {
-        Color.clear
-      } else {
-        ForEach(coordinator.mountedTargets, id: \.self) { target in
-          let isActive = (coordinator.activeTarget == target)
-          _NaiwaQuickFlyoutSlot(
-            target: target,
-            coordinator: coordinator,
-            theme: theme,
-            actionsBox: actionsBox
-          )
-          .environment(\.quickFlyoutIsActive, isActive)
-          .environment(\.quickFlyoutCloseAction, { coordinator.close(notify: true) })
-          .environment(\.quickFlyoutEditingChanged, { editing in
-            coordinator.isEditingInlineText = editing
-          })
-          .opacity(isActive ? 1 : 0)
-          .offset(x: isActive ? 0 : 2048)
-          .allowsHitTesting(isActive)
-          .disabled(!isActive)
-          .accessibilityHidden(!isActive)
-          .zIndex(isActive ? 1 : 0)
-        }
-      }
+private struct QuickFlyoutShell: View {
+  let theme: ThemeController
+
+  var body: some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: ClayMetrics.radiusWindow, style: .continuous)
+        .fill(theme.windowBackground)
+        .shadow(color: Color.black.opacity(theme.isDark ? 0.42 : 0.14), radius: 12, x: 0, y: 5)
+      ClayPaperGrainOverlay(isDark: theme.isDark)
+        .clipShape(RoundedRectangle(cornerRadius: ClayMetrics.radiusWindow, style: .continuous))
     }
-    .animation(nil, value: coordinator.activeTarget)
-    .padding(.horizontal, 12)
-    .padding(.vertical, 10)
-    .frame(
-      width: NaiwaQuickFlyoutGeometry.cardWidth,
-      height: NaiwaQuickFlyoutGeometry.cardHeight,
-      alignment: .topLeading
-    )
-    .clipped()
-    .background {
-      ZStack {
-        // Shadow strictly on the static RoundedRectangle so CA uses a static shadowPath
-        // instead of offscreen-blurring live child ScrollViews / TextFields on every frame!
-        RoundedRectangle(cornerRadius: ClayMetrics.radiusWindow, style: .continuous)
-          .fill(theme.windowBackground)
-          .shadow(color: Color.black.opacity(theme.isDark ? 0.42 : 0.14), radius: 12, x: 0, y: 5)
-        ClayPaperGrainOverlay(isDark: theme.isDark)
-          .clipShape(RoundedRectangle(cornerRadius: ClayMetrics.radiusWindow, style: .continuous))
-      }
-    }
+    .frame(width: NaiwaQuickFlyoutGeometry.cardWidth, height: NaiwaQuickFlyoutGeometry.cardHeight)
     .overlay(
       RoundedRectangle(cornerRadius: ClayMetrics.radiusWindow, style: .continuous)
         .stroke(theme.borderColor, lineWidth: 0.8)
     )
     .padding(NaiwaQuickFlyoutGeometry.shadowMargin)
-    .onHover { hovering in
-      coordinator.hoverChangedOnSecondary(hovering)
-    }
-    .simultaneousGesture(
-      TapGesture().onEnded {
-        coordinator.markInteracted()
-      }
-    )
     .preferredColorScheme(theme.isDark ? .dark : .light)
+  }
+}
+
+@MainActor @Observable
+private final class QuickFlyoutActivation {
+  var isActive = true
+  let close: @MainActor () -> Void
+  let editingChanged: @MainActor (Bool) -> Void
+
+  init(coordinator: NaiwaQuickFlyoutCoordinator, target: NaiwaQuickFlyoutTarget) {
+    close = { [weak coordinator] in
+      guard coordinator?.activeTarget == target else { return }
+      coordinator?.close()
+    }
+    editingChanged = { [weak coordinator] editing in
+      guard coordinator?.activeTarget == target else { return }
+      coordinator?.isEditingInlineText = editing
+    }
+  }
+}
+
+private struct QuickFlyoutPage: View {
+  let activation: QuickFlyoutActivation
+  private let layout: QuickFlyoutPageLayout
+
+  init(target: NaiwaQuickFlyoutTarget, coordinator: NaiwaQuickFlyoutCoordinator,
+       theme: ThemeController, actionsBox: NaiwaQuickSecondaryActionsBox) {
+    activation = QuickFlyoutActivation(coordinator: coordinator, target: target)
+    layout = QuickFlyoutPageLayout(
+      activation: activation,
+      content: _NaiwaQuickFlyoutSlot(key: coordinator.slotKey(target), coordinator: coordinator, theme: theme, actionsBox: actionsBox)
+    )
+  }
+
+  var body: some View {
+    layout.environment(\.quickFlyoutIsActive, activation.isActive)
+  }
+}
+
+/// Keep gesture and editing handlers out of the activation observation.
+private struct QuickFlyoutPageLayout: View {
+  let activation: QuickFlyoutActivation
+  let content: _NaiwaQuickFlyoutSlot
+
+  var body: some View {
+    ZStack(alignment: .topLeading) {
+      Color.clear.contentShape(Rectangle()).onTapGesture(count: 2) { content.actionsBox.actions.onDismiss() }
+      content
+        .environment(\.quickFlyoutCloseAction, activation.close)
+        .environment(\.quickFlyoutEditingChanged, activation.editingChanged)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .frame(width: NaiwaQuickFlyoutGeometry.cardWidth, height: NaiwaQuickFlyoutGeometry.cardHeight,
+           alignment: .topLeading)
+    .clipped()
+    .padding(NaiwaQuickFlyoutGeometry.shadowMargin)
+    .onHover { content.coordinator.hoverChangedOnSecondary($0) }
+    .simultaneousGesture(TapGesture().onEnded { content.coordinator.markInteracted() })
+    .preferredColorScheme(content.theme.isDark ? .dark : .light)
   }
 }
 
 /// Persistent flyout slot that resolves plugin `AnyView` ONCE via coordinator cache
 /// and keeps the mounted SwiftUI/AppKit subtree alive across sibling hover switches.
 private struct _NaiwaQuickFlyoutSlot: View {
-  let target: NaiwaQuickFlyoutTarget
+  let key: FlyoutSlotKey
   let coordinator: NaiwaQuickFlyoutCoordinator
   let theme: ThemeController
   let actionsBox: NaiwaQuickSecondaryActionsBox
 
   var body: some View {
-    switch target {
+    switch key.target {
     case .pluginModule(let moduleId):
-      if let pluginView = coordinator.cachedOrBuildPluginView(forModule: moduleId, builder: {
+      if key == coordinator.slotKey(key.target),
+         let pluginView = coordinator.cachedOrBuildPluginView(forModule: moduleId, builder: {
         actionsBox.actions.pluginFlyoutViewProvider(
           moduleId,
-          { actionsBox.actions.onDismiss() },
-          { coordinator.markInteracted() }
+          { [weak actionsBox] in actionsBox?.actions.onDismiss() },
+          { [weak coordinator] in coordinator?.markInteracted() }
         )
       }) {
-        pluginView
+        pluginView.id(key)
       } else {
         VStack(alignment: .leading, spacing: 8) {
           Text("模块未就绪")
@@ -1129,9 +1219,6 @@ private struct QuickPluginManagerFlyoutView: View {
                   set: { next in
                     coordinator.markInteracted()
                     actions.onTogglePluginModule(item.id, next)
-                    if !next {
-                      coordinator.evictMountedTarget(.pluginModule(item.id))
-                    }
                     reload()
                     coordinator.bumpRefreshRevision()
                   }
@@ -1157,7 +1244,8 @@ private struct QuickPluginManagerFlyoutView: View {
   }
 
   private func reload() {
-    items = actions.pluginToggleItemsProvider()
+    let updated = actions.pluginToggleItemsProvider()
+    if items != updated { items = updated }
   }
 }
 
@@ -1391,9 +1479,13 @@ private struct QuickWorkspacePrefsFlyoutView: View {
       if active { reload() }
     }
     .onChange(of: coordinator.refreshRevision) { _, _ in reload() }
+    .onChange(of: theme.activeTheme.themeId) { _, _ in
+      if isFlyoutActive { reload() }
+    }
   }
 
   private func reload() {
-    prefs = actions.workspacePrefsProvider()
+    let updated = actions.workspacePrefsProvider()
+    if prefs != updated { prefs = updated }
   }
 }

@@ -22,7 +22,7 @@ public struct ActorScreenGeometry: Sendable {
 }
 
 /// L1 Host SignalProducer implementing the High-Frequency Blackboard + Physical Gesture
-/// acquisition layer (`pet-core-blueprint.md` §3 L1):
+/// acquisition layer:
 /// - Updates `ContextBlackboard` at 30Hz with strict deadzone throttling (ZERO SignalBus event storms!)
 /// - Normalizes raw cursor hover & active pickup/drag motion through `PhysicalGestureRecognizer`
 ///   into clean discrete `PetSignal` events (`input.pet.gentle`, `input.hover.static_stare`,

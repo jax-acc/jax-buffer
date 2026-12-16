@@ -45,23 +45,9 @@ public struct QuickBeatEventSpec: Identifiable, Equatable, Sendable {
   }
 }
 
-public struct ReminderCardSpec: Equatable, Sendable {
-  public let title: String
-  public let message: String
-  public let primaryLabel: String
-  public let isStrict: Bool
-
-  public init(title: String, message: String, primaryLabel: String, isStrict: Bool) {
-    self.title = title
-    self.message = message
-    self.primaryLabel = primaryLabel
-    self.isStrict = isStrict
-  }
-}
-
 @MainActor
 @Observable
-private final class ReminderCardState {
+final class AccessoryBadgeState {
   var queueCount = 0
 }
 
@@ -79,72 +65,58 @@ final class QuickBeatCardHighlightState {
 public final class PetChoiceBubbleController {
   public static let shared = PetChoiceBubbleController()
 
-  private var panel: NSPanel?
+  private(set) var panel: NSPanel?
   private var autoDismissTask: Task<Void, Never>?
   private var activePromptId: UUID?
   private var activeQuickBeatId: UUID?
   private var activeHighlightState: QuickBeatCardHighlightState?
 
-  private var reminderSpec: ReminderCardSpec?
-  private let reminderCardState = ReminderCardState()
+  private var accessoryIsPersistent: Bool?
+  private let accessoryState = AccessoryBadgeState()
   private var fadingStory = false
   var onStorySlotReleased: (() -> Void)?
 
   private init() {}
 
-  var activeCardKind: ReminderCardKind {
-    if let reminderSpec { return reminderSpec.isStrict ? .strictReminder : .gentleReminder }
-    if activePromptId != nil || activeQuickBeatId != nil || fadingStory { return .storyQBE }
+  enum Slot { case none, transient, persistent, story }
+
+  var occupiedSlot: Slot {
+    if let accessoryIsPersistent { return accessoryIsPersistent ? .persistent : .transient }
+    if activePromptId != nil || activeQuickBeatId != nil || fadingStory { return .story }
     return .none
   }
 
-  func dismissReminderCard() {
-    if reminderSpec != nil { dismiss() }
+  func dismissAccessory() {
+    if accessoryIsPersistent != nil { dismiss() }
   }
 
-  public func updateReminderQueueBadgeCount(_ count: Int) {
-    if reminderCardState.queueCount != count { reminderCardState.queueCount = count }
+  func setAccessoryCount(_ count: Int) {
+    if accessoryState.queueCount != count { accessoryState.queueCount = count }
   }
 
-  public func presentReminderCard(
-    spec: ReminderCardSpec, anchorFrame: NSRect, theme: ThemeController,
-    onSelect: @escaping @MainActor (String) -> Void
+  /// The stage owns the slot, anchor, timeout and fade. The contributing module builds its content.
+  func presentAccessory<Content: View>(
+    above anchor: NSRect, persistent: Bool, collapsed: Bool, timeout: TimeInterval,
+    onSelect: @escaping @MainActor (String) -> Void,
+    makeContent: @escaping @MainActor (AccessoryBadgeState, Bool, @escaping (String) -> Void) -> Content
   ) {
-    showReminder(spec, above: anchorFrame, theme: theme, beacon: false, onSelect: onSelect)
-  }
-
-  public func presentStrictReminderBeacon(
-    spec: ReminderCardSpec, anchorFrame: NSRect, theme: ThemeController,
-    onSelect: @escaping @MainActor (String) -> Void
-  ) {
-    showReminder(spec, above: anchorFrame, theme: theme, beacon: true, onSelect: onSelect)
-  }
-
-  private func showReminder(
-    _ spec: ReminderCardSpec, above anchor: NSRect, theme: ThemeController, beacon: Bool,
-    onSelect: @escaping @MainActor (String) -> Void
-  ) {
-    guard activeCardKind != .storyQBE else { return }
+    guard occupiedSlot != .story else { return }
     autoDismissTask?.cancel()
-    reminderSpec = spec
-    isFadingReminder = false
-    let currentAnchor = { [weak self] in self?.latestReminderAnchor ?? anchor }
-    latestReminderAnchor = anchor
-    let content = ClayReminderFloatingView(
-      spec: spec, state: reminderCardState, theme: theme, isBeacon: beacon, started: Date(),
-      onSelect: { [weak self] option in
-        guard let self else { return }
-        if self.isFadingReminder { return }
-        if beacon {
-          self.showReminder(spec, above: currentAnchor(), theme: theme, beacon: false, onSelect: onSelect)
-        } else {
-          self.fadeReminder(option: option, completion: onSelect)
-        }
-      }
-    )
+    accessoryIsPersistent = persistent
+    isFadingAccessory = false
+    latestAccessoryAnchor = anchor
+    let redisplay: @MainActor (Bool) -> Void = { [weak self] collapsed in
+      guard let self else { return }
+      self.presentAccessory(above: self.latestAccessoryAnchor ?? anchor, persistent: persistent,
+                            collapsed: collapsed, timeout: timeout, onSelect: onSelect, makeContent: makeContent)
+    }
+    let content = makeContent(accessoryState, collapsed) { [weak self] option in
+      guard let self, !self.isFadingAccessory else { return }
+      if collapsed { redisplay(false) } else { self.fadeAccessory(option: option, completion: onSelect) }
+    }
     let hosting = NSHostingView(rootView: content)
     hosting.safeAreaRegions = []
-    let size = Self.reminderPanelSize(fitting: hosting.fittingSize)
+    let size = Self.accessoryPanelSize(fitting: hosting.fittingSize)
     let frame = Self.anchoredRect(panelSize: size, above: anchor)
     if let panel {
       panel.contentView = hosting
@@ -155,63 +127,39 @@ public final class PetChoiceBubbleController {
       panel = Self.makePanel(rect: frame, contentView: hosting)
     }
 
-    guard !beacon else { return }
+    guard !collapsed else { return }
     autoDismissTask = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(45))
+      try? await Task.sleep(for: .seconds(timeout))
       guard !Task.isCancelled, let self else { return }
-      if spec.isStrict {
-        self.showReminder(spec, above: currentAnchor(), theme: theme, beacon: true, onSelect: onSelect)
+      if persistent {
+        redisplay(true)
       } else {
-        self.fadeReminder(option: "timeout", completion: onSelect)
+        self.fadeAccessory(option: "timeout", completion: onSelect)
       }
     }
   }
 
-  private static func reminderPanelSize(fitting size: NSSize) -> NSSize {
+  static func accessoryPanelSize(fitting size: NSSize) -> NSSize {
     // Leave room for the shadow's soft edge beyond the view's own padding.
     let shadowMargin: CGFloat = 12
     return NSSize(width: ceil(size.width) + 2 * shadowMargin, height: ceil(size.height) + 2 * shadowMargin)
   }
 
-  static func captureReminderFloatingSnapshotPNG(theme: ThemeController, to url: URL) -> Bool {
-    let state = ReminderCardState()
-    state.queueCount = 1
-    let view = NSHostingView(rootView: ClayReminderFloatingView(
-      spec: .init(title: "取外卖", message: "外卖到了，记得去取一下。", primaryLabel: "好，去做", isStrict: true),
-      state: state, theme: theme, isBeacon: false, started: Date(), onSelect: { _ in }
-    ))
-    view.safeAreaRegions = []
-    view.setFrameSize(reminderPanelSize(fitting: view.fittingSize))
-    view.layoutSubtreeIfNeeded()
-
-    let bounds = view.bounds
-    guard bounds.width > 1, bounds.height > 1,
-          let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return false }
-    view.cacheDisplay(in: bounds, to: rep)
-    guard let png = rep.representation(using: .png, properties: [:]) else { return false }
-    do {
-      try png.write(to: url, options: .atomic)
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  private var latestReminderAnchor: NSRect?
-  private var isFadingReminder = false
+  private var latestAccessoryAnchor: NSRect?
+  private var isFadingAccessory = false
   private var fadingStoryPanel: NSPanel?
 
-  private func fadeReminder(option: String, completion: @escaping @MainActor (String) -> Void) {
-    guard let panel, !isFadingReminder else { return }
+  private func fadeAccessory(option: String, completion: @escaping @MainActor (String) -> Void) {
+    guard let panel, !isFadingAccessory else { return }
     autoDismissTask?.cancel()
-    isFadingReminder = true
+    isFadingAccessory = true
     NSAnimationContext.runAnimationGroup { context in
       context.duration = 0.18
       context.timingFunction = CAMediaTimingFunction(name: .easeOut)
       panel.animator().alphaValue = 0
     } completionHandler: { [weak self] in
       Task { @MainActor [weak self] in
-        guard let self, self.panel === panel, self.isFadingReminder else { return }
+        guard let self, self.panel === panel, self.isFadingAccessory else { return }
         self.dismiss()
         completion(option)
       }
@@ -233,7 +181,7 @@ public final class PetChoiceBubbleController {
     theme: ThemeController,
     onSelect: @escaping @MainActor (String) -> Void
   ) {
-    guard reminderSpec == nil else {
+    guard accessoryIsPersistent == nil else {
       onSelect("dismiss")
       return
     }
@@ -280,7 +228,7 @@ public final class PetChoiceBubbleController {
     onSelect: @escaping @MainActor (String) -> Void,
     onTimeout: @escaping @MainActor () -> Void
   ) {
-    guard reminderSpec == nil else {
+    guard accessoryIsPersistent == nil else {
       onTimeout()
       return
     }
@@ -323,8 +271,8 @@ public final class PetChoiceBubbleController {
   }
 
   public func repositionQuickBeatEventIfVisible(anchorFrame: NSRect) {
-    guard activeQuickBeatId != nil || reminderSpec != nil, let p = panel, p.isVisible else { return }
-    if reminderSpec != nil { latestReminderAnchor = anchorFrame }
+    guard activeQuickBeatId != nil || accessoryIsPersistent != nil, let p = panel, p.isVisible else { return }
+    if accessoryIsPersistent != nil { latestAccessoryAnchor = anchorFrame }
     let nextRect = Self.anchoredRect(panelSize: p.frame.size, above: anchorFrame)
     if abs(p.frame.origin.x - nextRect.origin.x) > 0.5 || abs(p.frame.origin.y - nextRect.origin.y) > 0.5 {
       p.setFrameOrigin(nextRect.origin)
@@ -348,15 +296,15 @@ public final class PetChoiceBubbleController {
   }
 
   public func dismiss() {
-    let hadStory = activeCardKind == .storyQBE
+    let hadStory = occupiedSlot == .story
     autoDismissTask?.cancel()
     autoDismissTask = nil
     activePromptId = nil
     activeQuickBeatId = nil
     activeHighlightState = nil
-    reminderSpec = nil
-    latestReminderAnchor = nil
-    isFadingReminder = false
+    accessoryIsPersistent = nil
+    latestAccessoryAnchor = nil
+    isFadingAccessory = false
     fadingStory = false
     fadingStoryPanel?.orderOut(nil)
     fadingStoryPanel = nil
@@ -432,7 +380,7 @@ public final class PetChoiceBubbleController {
     )
     p.isFloatingPanel = true
     p.hidesOnDeactivate = false
-    p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 3)
+    p.level = WindowLayerRole.choiceBubble.level
     p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     p.backgroundColor = .clear
     p.isOpaque = false
@@ -643,117 +591,5 @@ struct ClayChoiceBubbleContentView: View {
     .shadow(color: ThemeColorParser.color(hex: theme.activeTheme.bubbleShadowHex, alpha: theme.activeTheme.bubbleShadowAlpha), radius: 4, y: 2)
     .padding(6)
     .environment(\.colorScheme, theme.isDark ? .dark : .light)
-  }
-}
-
-private struct ClayReminderFloatingView: View {
-  let spec: ReminderCardSpec
-  let state: ReminderCardState
-  let theme: ThemeController
-  let isBeacon: Bool
-  let started: Date
-  let onSelect: (String) -> Void
-  @State private var isDismissHovered = false
-
-  var body: some View {
-    content
-      .shadow(
-        color: ThemeColorParser.color(hex: theme.activeTheme.bubbleShadowHex, alpha: theme.activeTheme.bubbleShadowAlpha),
-        radius: 6, y: 3
-      )
-      .padding(6)
-      .environment(\.colorScheme, theme.isDark ? .dark : .light)
-  }
-
-  @ViewBuilder private var content: some View {
-    if isBeacon {
-      Button { onSelect("expand") } label: {
-        HStack(spacing: ClayMetrics.itemSpacing) {
-          TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
-            let phase = timeline.date.timeIntervalSince(started)
-            Circle()
-              .fill(theme.accentPrimary)
-              .opacity(0.72 + 0.28 * cos(phase * 2))
-              .frame(width: 7, height: 7)
-          }
-          Text("提醒 · \(spec.title)")
-            .font(ClayMetrics.fontTooltip)
-            .lineLimit(1)
-          queueBadge
-        }
-        .foregroundStyle(theme.bubbleText)
-        .padding(.horizontal, ClayMetrics.itemPadding)
-        .padding(.vertical, ClayMetrics.itemSpacing)
-        .background(theme.bubbleBg, in: Capsule())
-        .overlay(Capsule().strokeBorder(theme.bubbleBorder, lineWidth: 1))
-      }
-      .buttonStyle(.clayPlain)
-      .focusEffectDisabled()
-      .frame(maxWidth: 280)
-    } else {
-      VStack(alignment: .leading, spacing: ClayMetrics.itemSpacing) {
-        HStack(spacing: ClayMetrics.itemSpacing) {
-          Text(spec.title)
-            .font(ClayMetrics.fontSettingTitle.weight(.semibold))
-            .lineLimit(1)
-          if spec.isStrict {
-            Text("强提醒")
-              .font(ClayMetrics.fontTag)
-              .foregroundStyle(theme.accentPrimary)
-              .fixedSize()
-          }
-          Spacer(minLength: 0)
-          queueBadge
-        }
-        Text(spec.message)
-          .font(ClayMetrics.fontReminderMessage)
-          .lineLimit(3)
-          .fixedSize(horizontal: false, vertical: true)
-        HStack(spacing: ClayMetrics.itemSpacing) {
-          ClayActionChip(title: spec.primaryLabel, theme: theme, primary: true) { onSelect("done") }
-          ClayActionChip(title: "5分钟后", theme: theme) { onSelect("snooze_5") }
-          Button { onSelect("dismiss") } label: {
-            Text("先忙")
-              .font(ClayMetrics.fontSegment)
-              .foregroundStyle(theme.inkMuted)
-              .padding(.horizontal, 8)
-              .padding(.vertical, 5)
-              .background(isDismissHovered ? theme.controlTrackSurface : .clear,
-                          in: RoundedRectangle(cornerRadius: ClayMetrics.radiusSurface, style: .continuous))
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.clayPlain)
-          .focusEffectDisabled()
-          .onHover { isDismissHovered = $0 }
-        }
-        TimelineView(.periodic(from: started, by: 0.1)) { timeline in
-          GeometryReader { proxy in
-            let ratio = max(0, min(1, 1 - timeline.date.timeIntervalSince(started) / 45))
-            Capsule().fill(theme.controlTrackSurface)
-            Capsule().fill(theme.accentPrimary).frame(width: proxy.size.width * ratio)
-          }
-          .frame(height: 2.5)
-        }
-      }
-      .foregroundStyle(theme.bubbleText)
-      .padding(ClayMetrics.itemPadding)
-      .frame(width: 306)
-      .background(theme.bubbleBg, in: RoundedRectangle(cornerRadius: ClayMetrics.radiusWindow, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: ClayMetrics.radiusWindow, style: .continuous)
-        .strokeBorder(theme.bubbleBorder, lineWidth: 1))
-    }
-  }
-
-  @ViewBuilder private var queueBadge: some View {
-    if state.queueCount > 0 {
-      Text("+\(state.queueCount)")
-        .font(ClayMetrics.fontTag)
-        .foregroundStyle(theme.onAccentText)
-        .fixedSize()
-        .accessibilityLabel("\(state.queueCount) 条待递送")
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(theme.accentPrimary, in: Capsule())
-    }
   }
 }

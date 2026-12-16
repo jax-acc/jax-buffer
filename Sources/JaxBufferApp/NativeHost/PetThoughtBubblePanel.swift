@@ -50,24 +50,35 @@ private func springPopScale(_ u: CGFloat, overshoot: CGFloat = 0.08) -> CGFloat 
 /// Curved Comic Speech Bubbles, and Energetic Micro-Spark Exclamations at 60Hz.
 @MainActor
 public final class PetThoughtBubbleView: NSView {
+  private var batchingTypography = false
+  private var typographyDirty = true
+  private(set) var layoutRebuildCountForTesting = 0
   public var text: String = "" {
-    didSet {
-      rebuildTypographyLayout()
-      needsDisplay = true
-    }
+    didSet { if oldValue != text { invalidateTypography() } }
   }
   public var style: PetBubbleStyle = .thought(mood: .daydream) {
-    didSet {
-      rebuildTypographyLayout()
-      needsDisplay = true
-    }
+    didSet { if oldValue != style { invalidateTypography() } }
   }
   public var theme: UIThemeManifest = .fallbackMidnight {
-    didSet {
-      rebuildTypographyLayout()
-      needsDisplay = true
-    }
+    didSet { if oldValue != theme { invalidateTypography() } }
   }
+
+  private func invalidateTypography() {
+    typographyDirty = true
+    guard !batchingTypography else { return }
+    rebuildTypographyLayout()
+    needsDisplay = true
+  }
+
+  private func applyTypography(text: String, style: PetBubbleStyle, theme: UIThemeManifest) {
+    batchingTypography = true
+    self.text = text
+    self.style = style
+    self.theme = theme
+    batchingTypography = false
+    if typographyDirty { rebuildTypographyLayout() }
+  }
+
   /// When true, tail/thought beads originate from bottom-left (cloud leans right of Naiwa's head);
   /// flips to false automatically near the right screen edge!
   public var tailOnLeft: Bool = true {
@@ -110,9 +121,7 @@ public final class PetThoughtBubbleView: NSView {
     duration: TimeInterval,
     tailOnLeft: Bool
   ) {
-    self.text = text
-    self.style = style
-    self.theme = theme
+    applyTypography(text: text, style: style, theme: theme)
     self.totalDuration = max(1.2, duration)
     self.elapsed = 0
     self.morphElapsed = 1.0
@@ -121,7 +130,6 @@ public final class PetThoughtBubbleView: NSView {
     self.cachedCloudRect = .zero
     self.cachedCloudPath = nil
     self.tailOnLeft = tailOnLeft
-    rebuildTypographyLayout()
     needsDisplay = true
   }
 
@@ -133,9 +141,7 @@ public final class PetThoughtBubbleView: NSView {
     theme: UIThemeManifest,
     extendDuration: TimeInterval
   ) {
-    self.text = text
-    self.style = style
-    self.theme = theme
+    applyTypography(text: text, style: style, theme: theme)
     self.elapsed = max(self.elapsed, 0.46)
     self.totalDuration = self.elapsed + max(1.6, extendDuration)
     self.morphElapsed = 0
@@ -143,7 +149,6 @@ public final class PetThoughtBubbleView: NSView {
     self.settledSteadyFrameDrawn = false
     self.cachedCloudRect = .zero
     self.cachedCloudPath = nil
-    rebuildTypographyLayout()
     needsDisplay = true
   }
 
@@ -198,6 +203,8 @@ public final class PetThoughtBubbleView: NSView {
   }
 
   private func rebuildTypographyLayout() {
+    typographyDirty = false
+    layoutRebuildCountForTesting += 1
     let isDark = (theme.appearanceMode == .dark)
     let font: NSFont
     let ink: NSColor
@@ -907,6 +914,7 @@ public final class PetThoughtBubblePanel: NSPanel {
   private var animTimer: Timer?
   private var lastTickTime: CFTimeInterval = 0
   private var lastAnchorFrame: NSRect = .zero
+  private var cachedScreen: (frame: NSRect, visible: NSRect)?
   private var lastCrownLocalY: CGFloat = 144
   public private(set) var isShowingBubble: Bool = false
 
@@ -918,7 +926,7 @@ public final class PetThoughtBubblePanel: NSPanel {
       defer: false
     )
     isFloatingPanel = true
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 2)
+    level = WindowLayerRole.thoughtBubble.level
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     backgroundColor = .clear
     isOpaque = false
@@ -926,6 +934,8 @@ public final class PetThoughtBubblePanel: NSPanel {
     hidesOnDeactivate = false
     ignoresMouseEvents = true
     contentView = bubbleView
+    NotificationCenter.default.addObserver(self, selector: #selector(invalidateScreen(_:)),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
   }
 
   public override var canBecomeKey: Bool { false }
@@ -1032,10 +1042,20 @@ public final class PetThoughtBubblePanel: NSPanel {
     orderOut(nil)
   }
 
+  @objc private func invalidateScreen(_ notification: Notification) { cachedScreen = nil }
+
+  private func visibleFrame(for pet: NSRect) -> NSRect {
+    let center = NSPoint(x: pet.midX, y: pet.midY)
+    if let cachedScreen, cachedScreen.frame.contains(center) { return cachedScreen.visible }
+    guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main else {
+      return BufferWindowController.fallbackVisibleFrame
+    }
+    cachedScreen = (screen.frame, screen.visibleFrame)
+    return screen.visibleFrame
+  }
+
   private func chooseTailSide(for petFrame: NSRect, preferredTailOnLeft: Bool?) -> Bool {
-    let screen = NSScreen.screens.first(where: { $0.frame.intersects(petFrame) })
-      ?? NSScreen.main ?? NSScreen.screens.first
-    let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 875)
+    let vf = visibleFrame(for: petFrame)
     let spaceRight = vf.maxX - petFrame.midX
     let spaceLeft = petFrame.midX - vf.minX
     if let preferred = preferredTailOnLeft {
@@ -1050,9 +1070,7 @@ public final class PetThoughtBubblePanel: NSPanel {
   }
 
   private func reposition(for petFrame: NSRect, crownLocalY: CGFloat, size: NSSize) {
-    let screen = NSScreen.screens.first(where: { $0.frame.intersects(petFrame) })
-      ?? NSScreen.main ?? NSScreen.screens.first
-    let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 875)
+    let vf = visibleFrame(for: petFrame)
 
     // Anchor cloud right beside & just above Naiwa's temple so it NEVER covers Naiwa's face!
     let crownY = petFrame.minY + crownLocalY

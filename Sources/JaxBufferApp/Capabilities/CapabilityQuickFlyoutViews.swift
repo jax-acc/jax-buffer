@@ -20,6 +20,7 @@ struct BufferChargeQuickFlyoutView: View {
   @State private var mode: Mode = (NaiwaQuickMenuStateStore.shared.state.lastBufferFlyoutMode == "belly") ? .belly : .workbench
   @State private var draft: String = ""
   @State private var pending: [BufferAttachment] = []
+  @State private var imports: Set<UUID> = []
   @State private var isDropTargeted: Bool = false
   @State private var pasteMonitor: Any? = nil
   @State private var clearConfirmation: Task<Void, Never>? = nil
@@ -112,6 +113,7 @@ struct BufferChargeQuickFlyoutView: View {
       pasteMonitor = nil
       cancelClearConfirmation()
       onEditingChanged?(false)
+      imports.removeAll()
       module.discardPendingAttachments(pending)
       pending = []
     }
@@ -354,7 +356,7 @@ struct BufferChargeQuickFlyoutView: View {
         .focusEffectDisabled()
         .clayHoverTooltip("选择图片或文件作为附件（也可直接 ⌘V 粘贴或拖进来）", theme: theme)
 
-        if hasDraft {
+        if hasDraft && imports.isEmpty {
           Button(action: submitDraft) {
             Text("存入")
               .font(ClayMetrics.fontTag)
@@ -602,6 +604,7 @@ struct BufferChargeQuickFlyoutView: View {
   }
 
   private func submitDraft() {
+    guard imports.isEmpty else { showFeedback("附件正在导入，请稍候"); return }
     let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty || !pending.isEmpty else { return }
     onInteract()
@@ -609,31 +612,46 @@ struct BufferChargeQuickFlyoutView: View {
       draft = ""
       pending = []
       showFeedback("已存入充能工作台")
+    } else {
+      showFeedback("未能保存，请检查附件后重试")
+    }
+  }
+
+  private func showImportResult(_ result: BufferChargeCapabilityModule.ImportResult) {
+    switch result {
+    case .committed: showFeedback("已收进充能工作台")
+    case .invalidAttachment: showFeedback("附件无法读取，未存入")
+    case .saveFailed: showFeedback("保存失败，请重试")
     }
   }
 
   private func pasteFromAction() {
-    if inputFocused && pasteAttachmentsIntoPending() {
-      showFeedback("已贴入附件，回车存入")
-      return
-    }
-    if module.ingestFromPasteboard() {
-      showFeedback("已收进工作台")
-    } else {
-      showFeedback("剪贴板为空")
-    }
+    if inputFocused && pasteAttachmentsIntoPending() { return }
+    if !module.ingestFromPasteboard(onResult: showImportResult) { showFeedback("剪贴板为空") }
   }
 
-  @discardableResult
   private func pasteAttachmentsIntoPending() -> Bool {
     let (files, data) = BufferChargeCapabilityModule.pasteboardFilesAndImage(.general)
-    var additions = module.ingestPendingFiles(files)
-    if let data, let image = module.ingestPendingImageData(data) {
-      additions.append(image)
+    return stageDraft(files: files, images: data.map { [$0] } ?? [])
+  }
+
+  private func stageDraft(files: [URL], images: [Data]) -> Bool {
+    let id = UUID()
+    let accepted = module.stageAttachments(files: files, images: images, onFinish: {
+      imports.remove(id)
+    }, onFailure: {
+      if imports.contains(id) { showFeedback("附件无法读取，请重新选择") }
+    }) { attachments in
+      guard imports.contains(id) else { return false }
+      pending += attachments
+      showFeedback("已添加 \(attachments.count) 个附件，回车存入")
+      return true
     }
-    guard !additions.isEmpty else { return false }
-    pending += additions
-    return true
+    if accepted {
+      imports.insert(id)
+      showFeedback("正在导入附件…")
+    }
+    return accepted
   }
 
   private func installPasteMonitor() {
@@ -650,18 +668,8 @@ struct BufferChargeQuickFlyoutView: View {
         return event
       }
       onInteract()
-      if inputFocused {
-        if pasteAttachmentsIntoPending() {
-          showFeedback("已贴入附件，回车存入")
-          return nil
-        }
-        return event
-      }
-      if module.ingestFromPasteboard() {
-        showFeedback("已从剪贴板收进工作台")
-        return nil
-      }
-      return event
+      if inputFocused { return pasteAttachmentsIntoPending() ? nil : event }
+      return module.ingestFromPasteboard(onResult: showImportResult) ? nil : event
     }
   }
 
@@ -674,11 +682,7 @@ struct BufferChargeQuickFlyoutView: View {
     panel.begin { response in
       Task { @MainActor in
         guard response == .OK, module.activationID == activationID else { return }
-        let added = module.ingestPendingFiles(panel.urls)
-        if !added.isEmpty {
-          pending += added
-          showFeedback("已添加 \(added.count) 个附件")
-        }
+        _ = stageDraft(files: panel.urls, images: [])
       }
     }
   }
@@ -707,8 +711,13 @@ struct BufferChargeQuickFlyoutView: View {
         }
       }
       guard module.activationID == activationID, !DeliveryEngine.shared.isInternalDragActive else { return }
-      if module.ingestDrop(text: texts.joined(separator: "\n"), fileURLs: files, images: images, fromDesktopPet: false) {
-        showFeedback("已收进充能工作台")
+      guard files.count + images.count + texts.count == providers.count else {
+        showImportResult(.invalidAttachment)
+        return
+      }
+      if !module.enqueueDrop(text: texts.joined(separator: "\n"), fileURLs: files, images: images,
+                             fromDesktopPet: false, onResult: showImportResult) {
+        showFeedback("未找到可保存的内容")
       }
     }
     return true
@@ -852,6 +861,7 @@ private struct _BufferFlyoutWorkbenchCardRow: View {
 
   var body: some View {
     let activationID = module.activationID
+    let needsLocalSave = module.store?.pendingLocalRecoveryIds.contains(item.id) == true
     VStack(alignment: .leading, spacing: 4.5) {
       HStack(alignment: .top, spacing: 6) {
         VStack(alignment: .leading, spacing: 3) {
@@ -896,9 +906,9 @@ private struct _BufferFlyoutWorkbenchCardRow: View {
                 .fill(theme.accentPrimary)
                 .frame(width: 4.5, height: 4.5)
             }
-            Text(item.lifecycle == .staged ? "待发" : "已投递 \(item.sentCount)次")
+            Text(needsLocalSave ? "已投递，记录未保存" : (item.lifecycle == .staged ? "待发" : "已投递 \(item.sentCount)次"))
               .font(.system(size: 10, weight: .regular))
-              .foregroundStyle(theme.inkMuted)
+              .foregroundStyle(needsLocalSave ? theme.inkSecondary : theme.inkMuted)
             Text("· \(BufferChargeDashboardView.relativeTime(item.updatedAtMs))")
               .font(ClayMetrics.fontMonoMeta)
               .foregroundStyle(theme.inkMuted)
@@ -908,7 +918,24 @@ private struct _BufferFlyoutWorkbenchCardRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        if isEditing {
+        if needsLocalSave {
+          Button {
+            guard module.activationID == activationID else { return }
+            onInteract()
+            let saved = module.retryPendingLocalRecovery(itemId: item.id)
+            onFeedback(saved ? "已保存投递记录" : "保存失败，未重复投递")
+          } label: {
+            Text("重试保存")
+              .font(ClayMetrics.fontTag)
+              .foregroundStyle(theme.isDark ? theme.onAccentText : theme.inkPrimary)
+              .padding(.horizontal, 6.5)
+              .padding(.vertical, 3)
+              .background(theme.accentPrimary, in: RoundedRectangle(cornerRadius: ClayMetrics.radiusSegment))
+          }
+          .buttonStyle(.clayPlain)
+          .focusEffectDisabled()
+          .clayHoverTooltip("仅保存到本机，不会再次投递", theme: theme)
+        } else if isEditing {
           HStack(spacing: 3) {
             Button(action: saveEdit) {
               Text("保存")
@@ -1007,20 +1034,8 @@ private struct _BufferFlyoutWorkbenchCardRow: View {
             guard module.activationID == activationID else { return }
             module.swallowCard(itemId: id, source: "二级面板拖喂")
           },
-          onDeliveredExternally: { id, needsAccessibility in
-            guard module.activationID == activationID else { return }
-            module.markCardDeliveredExternally(itemId: id, needsAccessibilityForText: needsAccessibility)
-          },
-          onDeliveredExternallyAt: { id, needsAccessibility, dropScreenPoint, targetAppName in
-            guard module.activationID == activationID else { return }
-            module.markCardDeliveredExternally(
-              itemId: id,
-              needsAccessibilityForText: needsAccessibility,
-              dropScreenPoint: dropScreenPoint,
-              targetAppName: targetAppName,
-              sourceCardScreenPoint: NSEvent.mouseLocation
-            )
-          }
+          onDeliveredExternally: { _, _ in },
+          deliveryContext: module.deliveryContext()
         )
         .accessibilityHidden(true)
       }

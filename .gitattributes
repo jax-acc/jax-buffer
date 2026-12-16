@@ -1,0 +1,4 @@
+# Preserve the byte inventory even with core.autocrlf on Windows.
+/assets/** -text
+/assets/**/*.json text eol=lf
+/assets/**/*.md text eol=lf

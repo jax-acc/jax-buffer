@@ -1,0 +1,1096 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "layer-precedence",
+      "layers": [
+        {
+          "layer": "userOverride",
+          "owner": "userOverride",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "fidget.wink",
+                "title": "用户",
+                "group": "other",
+                "priorityCap": 1,
+                "clipAsset": "clips/idle_smug.webp"
+              }
+            ]
+          }
+        },
+        {
+          "layer": "external",
+          "owner": "external",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "fidget.wink",
+                "title": "外部",
+                "group": "other",
+                "priorityCap": 1,
+                "clipAsset": "clips/idle_smug.webp"
+              }
+            ]
+          }
+        },
+        {
+          "layer": "pluginOverlay",
+          "owner": "demo",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "fidget.wink",
+                "title": "插件",
+                "group": "other",
+                "priorityCap": 0,
+                "clipAsset": "clips/idle_smug.webp"
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [
+            "demo"
+          ],
+          "expect": {
+            "winkTitle": "用户",
+            "winkCap": 1
+          }
+        },
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "用户",
+            "winkCap": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "external-over-plugin",
+      "layers": [
+        {
+          "layer": "external",
+          "owner": "external",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "fidget.wink",
+                "title": "外部",
+                "group": "other",
+                "priorityCap": 1,
+                "clipAsset": "clips/idle_smug.webp"
+              }
+            ]
+          }
+        },
+        {
+          "layer": "pluginOverlay",
+          "owner": "demo",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "fidget.wink",
+                "title": "插件",
+                "group": "other",
+                "priorityCap": 0,
+                "clipAsset": "clips/idle_smug.webp"
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [
+            "demo"
+          ],
+          "expect": {
+            "winkTitle": "外部",
+            "winkCap": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "plugin-cap-and-revocation",
+      "layers": [
+        {
+          "layer": "pluginOverlay",
+          "owner": "demo",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "fidget.wink",
+                "title": "插件",
+                "group": "other",
+                "priorityCap": 0,
+                "clipAsset": "clips/idle_smug.webp"
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [
+            "demo"
+          ],
+          "expect": {
+            "winkTitle": "插件",
+            "winkCap": 3
+          }
+        },
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "reserved-p0",
+      "layers": [
+        {
+          "layer": "external",
+          "owner": "external",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "fidget.wink",
+                "title": "外部",
+                "group": "other",
+                "priorityCap": 0,
+                "clipAsset": "clips/idle_smug.webp"
+              }
+            ]
+          }
+        },
+        {
+          "layer": "external",
+          "owner": "external",
+          "choreographies": {
+            "schemaVersion": 1,
+            "choreographies": [
+              {
+                "intentId": "pose.kungfu",
+                "priorityCap": 0,
+                "openingLines": [
+                  "别动！看我祖传功夫马步起手式——哈！",
+                  "上掌下拳气沉丹田，功夫奶蛙可不是吹的！"
+                ],
+                "pokeLine": "别戳了！看我功夫马步起手式——哈！",
+                "stages": [
+                  {
+                    "id": "entry",
+                    "startFrame": 0,
+                    "endFrame": 72,
+                    "speedMultiplier": 1.72,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "别动！看我祖传奶蛙马步起手式！",
+                      "活动下筋骨，跳步扎马步——哈！"
+                    ],
+                    "bubbleStyle": "spark",
+                    "bubbleDuration": 1.8,
+                    "foleyCue": "gasp",
+                    "jellyImpulse": 0.24
+                  },
+                  {
+                    "id": "peak",
+                    "startFrame": 73,
+                    "endFrame": 188,
+                    "speedMultiplier": 1.0,
+                    "holdAtEndSeconds": 0.9,
+                    "lines": [
+                      "气沉丹田…上掌下拳，这下谁还敢随便戳我！",
+                      "稳如泰山！表面淡定，内功已经拉满十成",
+                      "这马步扎得够标准吧，功夫奶蛙可不是吹的"
+                    ],
+                    "bubbleStyle": "speech",
+                    "bubbleDuration": 2.6,
+                    "jellyImpulse": 0.14
+                  },
+                  {
+                    "id": "exit",
+                    "startFrame": 189,
+                    "endFrame": 297,
+                    "speedMultiplier": 1.55,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "呼——点到为止，收功。淡定。",
+                      "练完收势，高手向来不留恋镜头"
+                    ],
+                    "bubbleStyle": "thought",
+                    "mood": "cozy",
+                    "bubbleDuration": 2.2,
+                    "jellyImpulse": 0.08
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "外部",
+            "winkCap": 1,
+            "kungfuCap": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "plugin-pose-cap",
+      "layers": [
+        {
+          "layer": "pluginOverlay",
+          "owner": "demo",
+          "choreographies": {
+            "schemaVersion": 1,
+            "choreographies": [
+              {
+                "intentId": "pose.kungfu",
+                "priorityCap": 0,
+                "openingLines": [
+                  "别动！看我祖传功夫马步起手式——哈！",
+                  "上掌下拳气沉丹田，功夫奶蛙可不是吹的！"
+                ],
+                "pokeLine": "别戳了！看我功夫马步起手式——哈！",
+                "stages": [
+                  {
+                    "id": "entry",
+                    "startFrame": 0,
+                    "endFrame": 72,
+                    "speedMultiplier": 1.72,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "别动！看我祖传奶蛙马步起手式！",
+                      "活动下筋骨，跳步扎马步——哈！"
+                    ],
+                    "bubbleStyle": "spark",
+                    "bubbleDuration": 1.8,
+                    "foleyCue": "gasp",
+                    "jellyImpulse": 0.24
+                  },
+                  {
+                    "id": "peak",
+                    "startFrame": 73,
+                    "endFrame": 188,
+                    "speedMultiplier": 1.0,
+                    "holdAtEndSeconds": 0.9,
+                    "lines": [
+                      "气沉丹田…上掌下拳，这下谁还敢随便戳我！",
+                      "稳如泰山！表面淡定，内功已经拉满十成",
+                      "这马步扎得够标准吧，功夫奶蛙可不是吹的"
+                    ],
+                    "bubbleStyle": "speech",
+                    "bubbleDuration": 2.6,
+                    "jellyImpulse": 0.14
+                  },
+                  {
+                    "id": "exit",
+                    "startFrame": 189,
+                    "endFrame": 297,
+                    "speedMultiplier": 1.55,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "呼——点到为止，收功。淡定。",
+                      "练完收势，高手向来不留恋镜头"
+                    ],
+                    "bubbleStyle": "thought",
+                    "mood": "cozy",
+                    "bubbleDuration": 2.2,
+                    "jellyImpulse": 0.08
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [
+            "demo"
+          ],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "kungfuCap": 3
+          }
+        },
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "kungfuCap": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "final-merged-validation",
+      "layers": [
+        {
+          "layer": "external",
+          "owner": "external",
+          "choreographies": {
+            "schemaVersion": 1,
+            "choreographies": [
+              {
+                "intentId": "pose.kungfu",
+                "priorityCap": 2,
+                "openingLines": [
+                  "别动！看我祖传功夫马步起手式——哈！",
+                  "上掌下拳气沉丹田，功夫奶蛙可不是吹的！"
+                ],
+                "pokeLine": "别戳了！看我功夫马步起手式——哈！",
+                "stages": [
+                  {
+                    "id": "entry",
+                    "startFrame": 0,
+                    "endFrame": 72,
+                    "speedMultiplier": 1.72,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "别动！看我祖传奶蛙马步起手式！",
+                      "活动下筋骨，跳步扎马步——哈！"
+                    ],
+                    "bubbleStyle": "spark",
+                    "bubbleDuration": 1.8,
+                    "foleyCue": "gasp",
+                    "jellyImpulse": 0.24
+                  },
+                  {
+                    "id": "peak",
+                    "startFrame": 74,
+                    "endFrame": 188,
+                    "speedMultiplier": 1.0,
+                    "holdAtEndSeconds": 0.9,
+                    "lines": [
+                      "气沉丹田…上掌下拳，这下谁还敢随便戳我！",
+                      "稳如泰山！表面淡定，内功已经拉满十成",
+                      "这马步扎得够标准吧，功夫奶蛙可不是吹的"
+                    ],
+                    "bubbleStyle": "speech",
+                    "bubbleDuration": 2.6,
+                    "jellyImpulse": 0.14
+                  },
+                  {
+                    "id": "exit",
+                    "startFrame": 189,
+                    "endFrame": 297,
+                    "speedMultiplier": 1.55,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "呼——点到为止，收功。淡定。",
+                      "练完收势，高手向来不留恋镜头"
+                    ],
+                    "bubbleStyle": "thought",
+                    "mood": "cozy",
+                    "bubbleDuration": 2.2,
+                    "jellyImpulse": 0.08
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "layer": "userOverride",
+          "owner": "userOverride",
+          "choreographies": {
+            "schemaVersion": 1,
+            "choreographies": [
+              {
+                "intentId": "pose.kungfu",
+                "priorityCap": 3,
+                "openingLines": [
+                  "别动！看我祖传功夫马步起手式——哈！",
+                  "上掌下拳气沉丹田，功夫奶蛙可不是吹的！"
+                ],
+                "pokeLine": "别戳了！看我功夫马步起手式——哈！",
+                "stages": [
+                  {
+                    "id": "entry",
+                    "startFrame": 0,
+                    "endFrame": 72,
+                    "speedMultiplier": 1.72,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "别动！看我祖传奶蛙马步起手式！",
+                      "活动下筋骨，跳步扎马步——哈！"
+                    ],
+                    "bubbleStyle": "spark",
+                    "bubbleDuration": 1.8,
+                    "foleyCue": "gasp",
+                    "jellyImpulse": 0.24
+                  },
+                  {
+                    "id": "peak",
+                    "startFrame": 73,
+                    "endFrame": 188,
+                    "speedMultiplier": 1.0,
+                    "holdAtEndSeconds": 0.9,
+                    "lines": [
+                      "气沉丹田…上掌下拳，这下谁还敢随便戳我！",
+                      "稳如泰山！表面淡定，内功已经拉满十成",
+                      "这马步扎得够标准吧，功夫奶蛙可不是吹的"
+                    ],
+                    "bubbleStyle": "speech",
+                    "bubbleDuration": 2.6,
+                    "jellyImpulse": 0.14
+                  },
+                  {
+                    "id": "exit",
+                    "startFrame": 189,
+                    "endFrame": 297,
+                    "speedMultiplier": 1.55,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "呼——点到为止，收功。淡定。",
+                      "练完收势，高手向来不留恋镜头"
+                    ],
+                    "bubbleStyle": "thought",
+                    "mood": "cozy",
+                    "bubbleDuration": 2.2,
+                    "jellyImpulse": 0.08
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "kungfuCap": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "broken-frames-rollback",
+      "layers": [
+        {
+          "layer": "external",
+          "owner": "external",
+          "choreographies": {
+            "schemaVersion": 1,
+            "choreographies": [
+              {
+                "intentId": "pose.kungfu",
+                "priorityCap": 2,
+                "openingLines": [
+                  "别动！看我祖传功夫马步起手式——哈！",
+                  "上掌下拳气沉丹田，功夫奶蛙可不是吹的！"
+                ],
+                "pokeLine": "别戳了！看我功夫马步起手式——哈！",
+                "stages": [
+                  {
+                    "id": "entry",
+                    "startFrame": 0,
+                    "endFrame": 72,
+                    "speedMultiplier": 1.72,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "别动！看我祖传奶蛙马步起手式！",
+                      "活动下筋骨，跳步扎马步——哈！"
+                    ],
+                    "bubbleStyle": "spark",
+                    "bubbleDuration": 1.8,
+                    "foleyCue": "gasp",
+                    "jellyImpulse": 0.24
+                  },
+                  {
+                    "id": "peak",
+                    "startFrame": 74,
+                    "endFrame": 188,
+                    "speedMultiplier": 1.0,
+                    "holdAtEndSeconds": 0.9,
+                    "lines": [
+                      "气沉丹田…上掌下拳，这下谁还敢随便戳我！",
+                      "稳如泰山！表面淡定，内功已经拉满十成",
+                      "这马步扎得够标准吧，功夫奶蛙可不是吹的"
+                    ],
+                    "bubbleStyle": "speech",
+                    "bubbleDuration": 2.6,
+                    "jellyImpulse": 0.14
+                  },
+                  {
+                    "id": "exit",
+                    "startFrame": 189,
+                    "endFrame": 297,
+                    "speedMultiplier": 1.55,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "呼——点到为止，收功。淡定。",
+                      "练完收势，高手向来不留恋镜头"
+                    ],
+                    "bubbleStyle": "thought",
+                    "mood": "cozy",
+                    "bubbleDuration": 2.2,
+                    "jellyImpulse": 0.08
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "kungfuCap": 1,
+            "diagnostic": "Rolled back"
+          }
+        }
+      ]
+    },
+    {
+      "name": "uninstall-then-rollback",
+      "layers": [
+        {
+          "layer": "pluginOverlay",
+          "owner": "demo",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "fidget.wink",
+                "title": "插件",
+                "group": "other",
+                "priorityCap": 0,
+                "clipAsset": "clips/idle_smug.webp"
+              }
+            ]
+          }
+        },
+        {
+          "layer": "external",
+          "owner": "external",
+          "choreographies": {
+            "schemaVersion": 1,
+            "choreographies": [
+              {
+                "intentId": "pose.kungfu",
+                "priorityCap": 2,
+                "openingLines": [
+                  "别动！看我祖传功夫马步起手式——哈！",
+                  "上掌下拳气沉丹田，功夫奶蛙可不是吹的！"
+                ],
+                "pokeLine": "别戳了！看我功夫马步起手式——哈！",
+                "stages": [
+                  {
+                    "id": "entry",
+                    "startFrame": 0,
+                    "endFrame": 72,
+                    "speedMultiplier": 1.72,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "别动！看我祖传奶蛙马步起手式！",
+                      "活动下筋骨，跳步扎马步——哈！"
+                    ],
+                    "bubbleStyle": "spark",
+                    "bubbleDuration": 1.8,
+                    "foleyCue": "gasp",
+                    "jellyImpulse": 0.24
+                  },
+                  {
+                    "id": "peak",
+                    "startFrame": 74,
+                    "endFrame": 188,
+                    "speedMultiplier": 1.0,
+                    "holdAtEndSeconds": 0.9,
+                    "lines": [
+                      "气沉丹田…上掌下拳，这下谁还敢随便戳我！",
+                      "稳如泰山！表面淡定，内功已经拉满十成",
+                      "这马步扎得够标准吧，功夫奶蛙可不是吹的"
+                    ],
+                    "bubbleStyle": "speech",
+                    "bubbleDuration": 2.6,
+                    "jellyImpulse": 0.14
+                  },
+                  {
+                    "id": "exit",
+                    "startFrame": 189,
+                    "endFrame": 297,
+                    "speedMultiplier": 1.55,
+                    "holdAtEndSeconds": 0.0,
+                    "lines": [
+                      "呼——点到为止，收功。淡定。",
+                      "练完收势，高手向来不留恋镜头"
+                    ],
+                    "bubbleStyle": "thought",
+                    "mood": "cozy",
+                    "bubbleDuration": 2.2,
+                    "jellyImpulse": 0.08
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [
+            "demo"
+          ],
+          "expect": {
+            "winkTitle": "插件",
+            "winkCap": 3,
+            "diagnostic": "Rolled back"
+          }
+        },
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "diagnostic": "Rolled back"
+          }
+        }
+      ]
+    },
+    {
+      "name": "independent-ai-filter",
+      "layers": [
+        {
+          "layer": "external",
+          "owner": "demo",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [],
+            "independentAI": [
+              "idle.front",
+              "walk.strut",
+              "pickup.fall",
+              "pose.kungfu",
+              "plugin.buffer.spit",
+              "action.offer_water"
+            ],
+            "directChatExtras": [
+              "pose.kungfu",
+              "pickup.flail",
+              "plugin.buffer.swallow"
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "independentAI": [
+              "idle.front",
+              "walk.strut"
+            ],
+            "directChatExtras": [
+              "pose.kungfu"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "plugin-ai-injection",
+      "layers": [
+        {
+          "layer": "pluginOverlay",
+          "owner": "demo",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [],
+            "independentAI": [
+              "plugin.buffer.spit",
+              "pickup.flail",
+              "pose.kungfu"
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [
+            "demo"
+          ],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "independentAI": [
+              "idle.front",
+              "sit.ledge",
+              "peek.edge",
+              "walk.normal",
+              "walk.strut",
+              "dance.hip",
+              "action.rain_walk",
+              "emotion.happy",
+              "emotion.laugh",
+              "emotion.grievance",
+              "sleep.prone"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown-intent",
+      "layers": [
+        {
+          "layer": "external",
+          "owner": "bad",
+          "intentCatalog": {
+            "schemaVersion": 1,
+            "intents": [
+              {
+                "intentId": "missing.recipe",
+                "title": "不存在",
+                "group": "other",
+                "priorityCap": 2
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "diagnostic": "missing.recipe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "corrupt-intent_catalog",
+      "layers": [],
+      "steps": [
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "fallback": true,
+            "independentAI": [
+              "idle.front"
+            ],
+            "diagnostic": "intent_catalog.json"
+          }
+        }
+      ],
+      "corrupt": "intent_catalog.json"
+    },
+    {
+      "name": "corrupt-choreographies",
+      "layers": [],
+      "steps": [
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "fallback": true,
+            "independentAI": [
+              "idle.front"
+            ],
+            "diagnostic": "choreographies.json"
+          }
+        }
+      ],
+      "corrupt": "choreographies.json"
+    },
+    {
+      "name": "corrupt-thinking_theater",
+      "layers": [],
+      "steps": [
+        {
+          "activePlugins": [],
+          "expect": {
+            "winkTitle": "得意眨眼",
+            "winkCap": 1,
+            "fallback": true,
+            "independentAI": [
+              "idle.front"
+            ],
+            "diagnostic": "thinking_theater.json"
+          }
+        }
+      ],
+      "corrupt": "thinking_theater.json"
+    }
+  ],
+  "thinking": [
+    {
+      "message": "  DANCE 代码  ",
+      "seed": "-12",
+      "expected": [
+        {
+          "text": "行吧…既然是你开口，那就稍微放飞一下…",
+          "mood": "music"
+        },
+        {
+          "text": "刚才那句太像客套话了，撕掉重写，要真诚一点…",
+          "mood": "thinking"
+        },
+        {
+          "text": "刚才那版太正经了，偷偷加一点点奶蛙私货…",
+          "mood": "laugh"
+        },
+        {
+          "text": "深呼吸…好，就决定发这一版绝不改了…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "抱抱",
+      "seed": "5",
+      "expected": [
+        {
+          "text": "等等，这算偏爱吗…嘴角压不住了压一下…",
+          "mood": "cozy"
+        },
+        {
+          "text": "打好了两版草稿又全删了，再换个自然点的说法…",
+          "mood": "thinking"
+        },
+        {
+          "text": "刚才那版太正经了，偷偷加一点点奶蛙私货…",
+          "mood": "laugh"
+        },
+        {
+          "text": "不是卡住了！是在极其慎重地斟酌用词…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "好累",
+      "seed": "22",
+      "expected": [
+        {
+          "text": "听起来好辛苦…我要怎么接才不像敷衍的安慰…",
+          "mood": "cozy"
+        },
+        {
+          "text": "刚才那句太像客套话了，撕掉重写，要真诚一点…",
+          "mood": "thinking"
+        },
+        {
+          "text": "头顶好像有点冒烟了，快拼好最后半句了…",
+          "mood": "thinking"
+        },
+        {
+          "text": "不是卡住了！是在极其慎重地斟酌用词…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "吃饼",
+      "seed": "39",
+      "expected": [
+        {
+          "text": "说到吃的…肚子怎么比脑子先反应了…",
+          "mood": "hungry"
+        },
+        {
+          "text": "刚才那句太像客套话了，撕掉重写，要真诚一点…",
+          "mood": "thinking"
+        },
+        {
+          "text": "正在把三百字内心戏压缩成一小句，稍等一下下…",
+          "mood": "thinking"
+        },
+        {
+          "text": "深呼吸…好，就决定发这一版绝不改了…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "GPU Bug",
+      "seed": "56",
+      "expected": [
+        {
+          "text": "听起来是硬核正事…把小绿眼眯起来认真想想…",
+          "mood": "coding"
+        },
+        {
+          "text": "刚才那句太像客套话了，撕掉重写，要真诚一点…",
+          "mood": "thinking"
+        },
+        {
+          "text": "头顶好像有点冒烟了，快拼好最后半句了…",
+          "mood": "thinking"
+        },
+        {
+          "text": "不是卡住了！是在极其慎重地斟酌用词…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "哈哈哈",
+      "seed": "73",
+      "expected": [
+        {
+          "text": "脑子里闪过三条反击，但都不太敢发…",
+          "mood": "laugh"
+        },
+        {
+          "text": "打好了两版草稿又全删了，再换个自然点的说法…",
+          "mood": "thinking"
+        },
+        {
+          "text": "头顶好像有点冒烟了，快拼好最后半句了…",
+          "mood": "thinking"
+        },
+        {
+          "text": "深呼吸…好，就决定发这一版绝不改了…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "什么？",
+      "seed": "90",
+      "expected": [
+        {
+          "text": "等等，先假装很懂地捋一遍逻辑…",
+          "mood": "curious"
+        },
+        {
+          "text": "加波浪号会不会太热情，不加又像在冷战…",
+          "mood": "curious"
+        },
+        {
+          "text": "头顶好像有点冒烟了，快拼好最后半句了…",
+          "mood": "thinking"
+        },
+        {
+          "text": "不是卡住了！是在极其慎重地斟酌用词…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "Hi",
+      "seed": "107",
+      "expected": [
+        {
+          "text": "在的在的！刚刚其实没发呆…大概吧…",
+          "mood": "thinking"
+        },
+        {
+          "text": "加波浪号会不会太热情，不加又像在冷战…",
+          "mood": "curious"
+        },
+        {
+          "text": "正在把三百字内心戏压缩成一小句，稍等一下下…",
+          "mood": "thinking"
+        },
+        {
+          "text": "深呼吸…好，就决定发这一版绝不改了…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "时间过得真快呀",
+      "seed": "124",
+      "expected": [
+        {
+          "text": "打好了三句话，全删了，重新组织一下…",
+          "mood": "thinking"
+        },
+        {
+          "text": "打好了两版草稿又全删了，再换个自然点的说法…",
+          "mood": "thinking"
+        },
+        {
+          "text": "刚才那版太正经了，偷偷加一点点奶蛙私货…",
+          "mood": "laugh"
+        },
+        {
+          "text": "深呼吸…好，就决定发这一版绝不改了…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "今天写了一天代码，头昏眼花，跳舞放松一下吧",
+      "seed": "141",
+      "expected": [
+        {
+          "text": "表面装作犹豫三秒，其实腿已经先准备好了…",
+          "mood": "music"
+        },
+        {
+          "text": "加波浪号会不会太热情，不加又像在冷战…",
+          "mood": "curious"
+        },
+        {
+          "text": "正在把三百字内心戏压缩成一小句，稍等一下下…",
+          "mood": "thinking"
+        },
+        {
+          "text": "再给我一眨眼，马上把想好的话端出来…",
+          "mood": "thinking"
+        }
+      ]
+    },
+    {
+      "message": "",
+      "seed": "-9223372036854775808",
+      "expected": [
+        {
+          "text": "一边想怎么回你，一边偷偷瞄你有没有在等…",
+          "mood": "curious"
+        },
+        {
+          "text": "刚才那句太像客套话了，撕掉重写，要真诚一点…",
+          "mood": "thinking"
+        },
+        {
+          "text": "小绿眼已经在转圈圈了，灵感马上落地…",
+          "mood": "curious"
+        },
+        {
+          "text": "深呼吸…好，就决定发这一版绝不改了…",
+          "mood": "thinking"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Jax Buffer choreographies",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "choreographies", "routines"],
+  "properties": {
+    "schemaVersion": {"type": "integer", "const": 1},
+    "choreographies": {"type": "array", "items": {"$ref": "#/$defs/pose"}, "minItems": 12, "maxItems": 12},
+    "routines": {"type": "array", "items": {"$ref": "#/$defs/routine"}, "minItems": 3, "maxItems": 3}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^(?=.*\\S)[^\\x00-\\x1f]+$"},
+    "id": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$"},
+    "mood": {
+      "type": "string",
+      "enum": ["daydream", "thinking", "coding", "music", "cozy", "laugh", "hungry", "curious"]
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "startFrame", "endFrame", "speedMultiplier", "holdAtEndSeconds", "lines", "bubbleStyle", "bubbleDuration", "jellyImpulse"],
+      "properties": {
+        "id": {"type": "string", "enum": ["entry", "peak", "exit"]},
+        "startFrame": {"type": "integer", "minimum": 0, "maximum": 999999},
+        "endFrame": {"type": "integer", "minimum": 0, "maximum": 999999},
+        "speedMultiplier": {"type": "number", "minimum": 0.25, "maximum": 4},
+        "holdAtEndSeconds": {"type": "number", "minimum": 0, "maximum": 10},
+        "lines": {"type": "array", "items": {"$ref": "#/$defs/text"}, "minItems": 1, "maxItems": 128},
+        "bubbleStyle": {"type": "string", "enum": ["thought", "speech", "spark"]},
+        "mood": {"$ref": "#/$defs/mood"},
+        "bubbleDuration": {"type": "number", "minimum": 0.1, "maximum": 30},
+        "foleyCue": {"type": "string", "enum": ["poke", "rubWarm", "land", "lift", "qbeBead", "qbeSelect", "gasp"]},
+        "jellyImpulse": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "prelude": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "bubbleStyle"],
+      "properties": {
+        "text": {"$ref": "#/$defs/text"},
+        "bubbleStyle": {"type": "string", "enum": ["thought", "speech", "spark"]},
+        "mood": {"$ref": "#/$defs/mood"},
+        "sourceContains": {"type": "array", "items": {"$ref": "#/$defs/text"}, "minItems": 1, "maxItems": 128}
+      }
+    },
+    "pose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intentId", "priorityCap", "openingLines", "stages"],
+      "properties": {
+        "intentId": {"$ref": "#/$defs/id"},
+        "priorityCap": {"type": "integer", "minimum": 1, "maximum": 3},
+        "openingLines": {"type": "array", "items": {"$ref": "#/$defs/text"}, "minItems": 1, "maxItems": 128},
+        "pokeLine": {"$ref": "#/$defs/text"},
+        "preludes": {"type": "array", "items": {"$ref": "#/$defs/prelude"}, "minItems": 1, "maxItems": 128},
+        "stages": {"type": "array", "items": {"$ref": "#/$defs/stage"}, "minItems": 3, "maxItems": 3}
+      }
+    },
+    "routine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actionId", "pool", "followUps"],
+      "properties": {
+        "actionId": {"$ref": "#/$defs/id"},
+        "pool": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "followUps": {"type": "array", "items": {"$ref": "#/$defs/followUp"}, "minItems": 0, "maxItems": 128}
+      }
+    },
+    "followUp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intentId", "source"],
+      "properties": {
+        "fromIntent": {"$ref": "#/$defs/id"},
+        "intentId": {"$ref": "#/$defs/id"},
+        "source": {"$ref": "#/$defs/text"},
+        "minEnergy": {"type": "integer", "minimum": 0, "maximum": 100},
+        "maxEnergy": {"type": "integer", "minimum": 0, "maximum": 100},
+        "minMood": {"type": "integer", "minimum": 0, "maximum": 100},
+        "requiresNoWindow": {"type": "boolean"}
+      }
+    }
+  }
+}

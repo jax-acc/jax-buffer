@@ -11,8 +11,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_ONLY=false
 CONFIG="debug"
-APP_VERSION="${APP_VERSION:-2.0.0}"
-APP_BUILD="${APP_BUILD:-2}"
+APP_VERSION="${APP_VERSION:-2.1.0}"
+APP_BUILD="${APP_BUILD:-3}"
 
 for arg in "$@"; do
   case "$arg" in
@@ -22,12 +22,21 @@ for arg in "$@"; do
 done
 
 cd "$APP_ROOT"
-python3 scripts/check_runtime_assets.py
-swift build -c "$CONFIG"
+SIGN_ID="${SIGN_IDENTITY--}"
+if [[ "$SIGN_ID" != "-" ]]; then
+  if [[ -z "$SIGN_ID" ]] || ! identities="$(security find-identity -v -p codesigning)" ||
+     ! awk -v id="$SIGN_ID" '($2 == id || index($0, "\"" id "\"")) { found=1 } END { exit !found }' <<< "$identities"; then
+    echo "SIGN_IDENTITY not found in Keychain: $SIGN_ID" >&2
+    exit 1
+  fi
+fi
 
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+python3 scripts/check_runtime_assets.py
+swift build --scratch-path "${SWIFTPM_SCRATCH_PATH:-$APP_ROOT/.build}" -c "$CONFIG"
+
+BIN_DIR="$(swift build --scratch-path "${SWIFTPM_SCRATCH_PATH:-$APP_ROOT/.build}" -c "$CONFIG" --show-bin-path)"
 BIN_PATH="$BIN_DIR/JaxBufferApp"
-APP_BUNDLE="$APP_ROOT/build/$CONFIG/Jax Buffer.app"
+APP_BUNDLE="${JAX_BUFFER_BUILD_DIR:-$APP_ROOT/build}/$CONFIG/Jax Buffer.app"
 CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
@@ -37,11 +46,7 @@ mkdir -p "$MACOS_DIR" "$RES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/Jax Buffer"
 chmod +x "$MACOS_DIR/Jax Buffer"
 
-# Install the canonical opening, theme resources, and native macOS AppIcon / Menu Bar icons.
-cp -R "$APP_ROOT/Sources/JaxBufferApp/Resources/BuiltInPacks" "$RES_DIR/"
-cp -R "$APP_ROOT/Sources/JaxBufferApp/Resources/PluginPacks" "$RES_DIR/"
-cp -R "$APP_ROOT/Sources/JaxBufferApp/Resources/AppIcons" "$RES_DIR/"
-cp "$APP_ROOT/Sources/JaxBufferApp/Resources/AppIcons/AppIcon.icns" "$RES_DIR/AppIcon.icns"
+"$SCRIPT_DIR/stage_macos_assets.sh" "$RES_DIR"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -76,13 +81,12 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 </plist>
 PLIST
 
-SIGN_ID="${SIGN_IDENTITY:--}"
-if [ "$SIGN_ID" != "-" ] && security find-identity -v -p codesigning | grep -Fq "$SIGN_ID"; then
-  codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE"
-else
-  codesign --force --deep --sign - "$APP_BUNDLE"
+if ! codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE"; then
+  echo "Signing failed for requested identity: $SIGN_ID" >&2
+  exit 1
 fi
 codesign --verify --deep --strict "$APP_BUNDLE"
+"$MACOS_DIR/Jax Buffer" --validate-runtime-assets
 
 echo "Built pure native app bundle: $APP_BUNDLE"
 du -sh "$APP_BUNDLE"

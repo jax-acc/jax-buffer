@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Single source of truth for all geometry, radii, spacing, and typography constants
-/// mandated by `docs/design/ui-kit-standard.md`.
+/// for the Clay UI Kit design system.
 /// Business views MUST reference `ClayMetrics` instead of magic numbers.
 public enum ClayMetrics {
   // Window & chrome (generous macOS desktop readability)
